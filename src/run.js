@@ -198,6 +198,21 @@ export async function runMonitor(config = loadConfig()) {
         platformSummary.items += normalized.length;
         // 답글 식별이 실제로 작동하는지 확인용(개수만, 공개 레포라 내용은 남기지 않음).
         platformSummary.replyComments = (platformSummary.replyComments || 0) + normalized.filter((c) => c.parentId).length;
+        // 답글 필드 진단(12-02): 액터가 답글을 어떤 필드로 주는지 확인. 필드 '이름'과 값이 있는 항목 수만 남긴다(공개 레포).
+        const replyFieldHits = platformSummary.replyFieldHits || {};
+        for (const item of success.items || []) {
+          for (const key of ['repliesToId', 'replyToId', 'reply_to_id', 'parentCommentId', 'parentId', 'inReplyToId', 'conversationId']) {
+            const v = item?.[key];
+            if (v !== undefined && v !== null && String(v).trim()) replyFieldHits[key] = (replyFieldHits[key] || 0) + 1;
+          }
+          for (const key of ['replies', 'childComments']) {
+            if (Array.isArray(item?.[key]) && item[key].length) replyFieldHits[`${key}[]`] = (replyFieldHits[`${key}[]`] || 0) + item[key].length;
+          }
+        }
+        platformSummary.replyFieldHits = replyFieldHits;
+        if (!platformSummary.itemFieldNames && success.items?.length) {
+          platformSummary.itemFieldNames = Object.keys(success.items[0] || {}).filter((k) => !/avatar|pic|image|thumb/i.test(k)).slice(0, 40).join(',');
+        }
         platformSummary.succeededTargets += success.targets.length;
         apifyCommentsByPlatform[platform] = (apifyCommentsByPlatform[platform] || 0) + normalized.length;
         const single = success.targets.length === 1;   // 단일 대상 배치면 URL 없는 댓글도 그 대상 소속
