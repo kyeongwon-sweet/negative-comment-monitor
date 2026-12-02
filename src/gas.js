@@ -14,8 +14,17 @@ async function readJson(response) {
   // 그대로 JSON.parse하면 "Unexpected token '<'"라는 암호 같은 오류만 남아 진단이 늦다.
   // → HTML을 감지해 실제 원인(errorMessage)을 담은 명확한 오류로 바꿔 던진다(로그/알림 즉시 진단).
   if (text.trimStart().startsWith('<')) {
-    const m = text.match(/errorMessage[^>]*>([\s\S]*?)<\/div>/);
-    const detail = (m ? m[1] : text).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    // 실제 오류 페이지는 앞부분이 긴 <script>(ppConfig 등)라 그대로 자르면 원인이 잘려 빈 문자열이 된다
+    // (12-02 '업로드일' 헤더 삭제 때 로그·알림에 원인이 안 찍힘) → script/style 제거 후 'Error:' 문장을 우선 추출.
+    const visible = text
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const errorSentence = visible.match(/(?:Error|오류|에러)\s*:\s*[^]*$/);
+    const detail = (errorSentence ? errorSentence[0] : visible).slice(0, 200);
     throw new Error(`GAS가 JSON 대신 오류 페이지 반환(시트 헤더 누락 등 스크립트 오류 가능): ${detail}`);
   }
   const payload = JSON.parse(text);

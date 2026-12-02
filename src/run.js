@@ -21,6 +21,18 @@ import { recordPlatformOutcome } from './platform-health.js';
 import { recordAuxiliaryOutcome } from './record-auxiliary-outcome.js';
 import { monitorLlmHealth } from './llm-health.js';
 
+// degraded 경고에 GAS가 돌려준 실제 원인을 붙인다(예: '필수 헤더 누락: 업로드일' → 시트 A1 제목 복구).
+// 시트 헤더 누락이면 무엇을 되돌리면 되는지까지 안내. 원인 문자열은 GAS 오류 문장뿐(댓글·비밀값 없음).
+export function gasDegradedCauseLine(error) {
+  const cause = String(error || '').replace(/^GAS가 JSON 대신 오류 페이지 반환\([^)]*\):\s*/, '').trim();
+  if (!cause) return '';
+  const header = cause.match(/필수 헤더 누락:\s*([^('\s][^(']*?)\s*(?:\(|$)/);
+  const hint = header
+    ? `\n→ 협찬 시트(보통 '콘텐츠 대시보드 연동' 탭) 1행에서 *${header[1].trim()}* 열 제목이 지워졌거나 바뀌었습니다. 제목을 원래대로 되돌리면 다음 회차부터 자동 복구됩니다.`
+    : '';
+  return `\n원인: \`${cause.slice(0, 200)}\`${hint}`;
+}
+
 export async function runMonitor(config = loadConfig()) {
   const runNow = Date.now();
   const rawTargets = await fetchTargets(config, fetch, runNow);
@@ -32,7 +44,7 @@ export async function runMonitor(config = loadConfig()) {
       if (!(await hasAdRunToday(config, dkey))) {
         const d = rawTargets.degradedFallback;
         const age = d.ageHours != null ? `${d.ageHours.toFixed(1)}시간 전` : '시각 미상';
-        await postThreadText(config, undefined, `:warning: *부정댓글 모니터링 degraded 모드* — GAS sponsoredTargets 전면 실패로 캐시된 대상 ${d.count}건(${age} 기준)으로 운영 중입니다. 신규 게시물 반영이 지연되니 GAS 웹앱을 점검·복구해 주세요.`);
+        await postThreadText(config, undefined, `:warning: *부정댓글 모니터링 degraded 모드* — GAS sponsoredTargets 전면 실패로 캐시된 대상 ${d.count}건(${age} 기준)으로 운영 중입니다. 신규 게시물 반영이 지연되니 GAS 웹앱을 점검·복구해 주세요.${gasDegradedCauseLine(d.error)}`);
         await recordRunCost(config, { runKey: dkey, kstDate, apifyUsd: 0, anthropicUsd: 0 }, fetch);
       }
     } catch (error) {
