@@ -24,7 +24,8 @@ export function buildActorInput(platform, actorInput, targets, options = {}) {
   const urls = targets.map((target) => target.url);
   const extra = options.deepScan ? deepInputOverrides(platform, options.commentLimit) : {};
   if (platform === 'instagram') {
-    return { resultsLimit: 10, includeNestedComments: false, ...actorInput, ...extra, directUrls: urls };
+    // 12-02 사용자 지시: 평소 수집에도 답글(대댓글)을 포함한다(이전엔 깊은 스캔에서만).
+    return { resultsLimit: 10, includeNestedComments: true, ...actorInput, ...extra, directUrls: urls };
   }
   if (platform === 'youtube') {
     return {

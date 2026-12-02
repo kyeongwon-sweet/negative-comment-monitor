@@ -41,8 +41,32 @@ export function attachReplyParents(comments) {
   return comments;
 }
 
+// 액터가 답글을 부모 댓글 안의 배열(replies·childComments)로 주는 경우 펼쳐서 별도 댓글로 만든다.
+// 답글에는 부모 ID와 부모의 게시물 URL을 채운다(답글 항목엔 게시물 URL이 없을 수 있음).
+// 12-02 사용자: "댓글 확인할 때 대댓글, 답글도 같이 확인해" → 인스타 평소 수집에도 답글 포함.
+const POST_URL_KEYS = ['postUrl', 'post_url', 'video_url', 'videoUrl', 'videoWebUrl', 'submittedVideoUrl', 'pageUrl', 'source_url', 'inputUrl', 'input', 'url'];
+function flattenReplies(items) {
+  const out = [];
+  for (const item of items || []) {
+    out.push(item);
+    const nested = [item?.replies, item?.childComments].find(Array.isArray) || [];
+    if (!nested.length) continue;
+    const parentId = String(first(item, ['id', 'commentId', 'cid', 'comment_id'])).trim();
+    const postUrl = first(item, POST_URL_KEYS);
+    for (const reply of nested) {
+      if (!reply || typeof reply !== 'object') continue;
+      out.push({
+        ...(postUrl && !first(reply, POST_URL_KEYS) ? { postUrl } : {}),
+        ...reply,
+        ...(parentId && !first(reply, ['conversationId', 'inReplyToId', 'parentId', 'repliesToId', 'replyToId', 'reply_to_id', 'parentCommentId']) ? { parentId } : {}),
+      });
+    }
+  }
+  return out;
+}
+
 export function normalizeDataset(platform, items, fallbackUrl) {
-  return items.map((item) => normalizeComment(platform, item, fallbackUrl)).filter(Boolean);
+  return flattenReplies(items).map((item) => normalizeComment(platform, item, fallbackUrl)).filter(Boolean);
 }
 
 // 캠페인명 필터: 콤마 구분 다중 키워드 중 하나라도 이름에 포함되면 매칭.

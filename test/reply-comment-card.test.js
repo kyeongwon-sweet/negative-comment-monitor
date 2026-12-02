@@ -33,3 +33,17 @@ test('답글 카드는 어느 댓글 아래인지 적고, 최상위 댓글 카�
   assert.match(texts(reply), /↳ \*답글\(대댓글\)\* — \*issuebox_\* 님 댓글 「이 포스팅은 쿠팡 파트너스/);
   assert.match(texts(orphan), /↳ \*답글\(대댓글\)\* — 원댓글 아래 '답글 보기'를 펼쳐야 보입니다/);
 });
+
+test('12-02 인스타 답글: 부모 댓글 안의 replies 배열을 펼쳐 별도 댓글로 판정한다(부모 ID·게시물 URL 상속)', () => {
+  const comments = attachReplyParents(normalizeDataset('instagram', [{
+    id: '18000000000000001', text: '맛있어요', ownerUsername: 'parent_user', postUrl: 'https://www.instagram.com/p/ABC123/',
+    replies: [{ id: '18000000000000002', text: '이거 별로던데', ownerUsername: 'reply_user' }],
+  }], ''));
+  assert.equal(comments.length, 2);
+  assert.equal(comments[1].id, '18000000000000002');
+  assert.equal(comments[1].parentId, '18000000000000001');
+  assert.equal(comments[1].url, 'https://www.instagram.com/p/ABC123/');
+  assert.equal(comments[1].parentUsername, 'parent_user');
+  // 답글이 따로 오는 액터(틱톡)는 그대로 — 중복 생성 없음.
+  assert.equal(normalizeDataset('tiktok', items, '').length, items.length);
+});
