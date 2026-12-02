@@ -84,3 +84,11 @@ test('timed-out Apify run is aborted so it cannot keep consuming budget', async 
   );
   assert.equal(requested.some((request) => request.url.includes('/actor-runs/run-1/abort') && request.method === 'POST'), true);
 });
+
+// 12-03: 평소 수집에 답글 포함(true)을 켠 뒤 인스타 대상당 댓글이 거의 0으로 급감 → 평소는 false, 답글은 깊은 스캔에서만.
+test('Instagram regular scan keeps includeNestedComments false (replies come from deep scans)', () => {
+  const regular = buildActorInput('instagram', {}, targets);
+  assert.equal(regular.includeNestedComments, false);
+  const deep = buildActorInput('instagram', {}, targets, { deepScan: true, commentLimit: 100 });
+  assert.equal(deep.includeNestedComments, true);
+});

@@ -24,8 +24,9 @@ export function buildActorInput(platform, actorInput, targets, options = {}) {
   const urls = targets.map((target) => target.url);
   const extra = options.deepScan ? deepInputOverrides(platform, options.commentLimit) : {};
   if (platform === 'instagram') {
-    // 12-02 사용자 지시: 평소 수집에도 답글(대댓글)을 포함한다(이전엔 깊은 스캔에서만).
-    return { resultsLimit: 10, includeNestedComments: true, ...actorInput, ...extra, directUrls: urls };
+    // 12-03 되돌림: 평소 수집에 includeNestedComments:true를 켠 뒤(58ac6ec) 대상당 댓글이 ~29개→1개 미만으로 급감
+    // (5개 게시물에 댓글 1개+오류항목). 답글은 깊은 스캔(deepInputOverrides, 원래 true·정상 수집 확인)에서만 받는다.
+    return { resultsLimit: 10, includeNestedComments: false, ...actorInput, ...extra, directUrls: urls };
   }
   if (platform === 'youtube') {
     return {

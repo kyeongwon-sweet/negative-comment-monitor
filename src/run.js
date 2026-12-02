@@ -222,6 +222,26 @@ export async function runMonitor(config = loadConfig()) {
           }
         }
         platformSummary.replyFieldHits = replyFieldHits;
+        // 액터 오류 항목·빈 대상 진단(12-03): 오류 항목(error/errorDescription) 수와 대표 사유, 댓글 0개로 끝난 대상 수.
+        // 오류 사유는 Apify 고정 문구(댓글 내용 아님)라 공개 로그에 남겨도 된다.
+        platformSummary.rawItems = (platformSummary.rawItems || 0) + (success.items?.length || 0);
+        const errorItems = (success.items || []).filter((item) => item?.error || item?.errorDescription);
+        if (errorItems.length) {
+          platformSummary.errorItems = (platformSummary.errorItems || 0) + errorItems.length;
+          const reasons = platformSummary.errorReasons || {};
+          for (const item of errorItems) {
+            const reason = String(item.errorDescription || item.error || '').slice(0, 80);
+            reasons[reason] = (reasons[reason] || 0) + 1;
+          }
+          platformSummary.errorReasons = reasons;
+        }
+        if (success.targets.length > 1) {
+          const keysWithComments = new Set(normalized.map((c) => extractPostKey(c.url)).filter(Boolean));
+          const empty = success.targets.filter((t) => !keysWithComments.has(extractPostKey(t.url))).length;
+          platformSummary.emptyTargets = (platformSummary.emptyTargets || 0) + empty;
+        } else if (!normalized.length) {
+          platformSummary.emptyTargets = (platformSummary.emptyTargets || 0) + success.targets.length;
+        }
         if (!platformSummary.itemFieldNames && success.items?.length) {
           platformSummary.itemFieldNames = Object.keys(success.items[0] || {}).filter((k) => !/avatar|pic|image|thumb/i.test(k)).slice(0, 40).join(',');
         }
