@@ -104,6 +104,8 @@ export function loadSlackAssignees(env = process.env, now = Date.now()) {
       primary: String(env.SLACK_ASSIGNEE_BB_PRIMARY || '').trim(),
       // 크봉 협찬(인플루언서·파워채널/먹스타·파워채널/매거진) 담당(11-26: 김보나). 비면 primary.
       sponsorship: String(env.SLACK_ASSIGNEE_BB_SPONSORSHIP || '').trim(),
+      // 크봉 바이럴(배너) 댓글관리 담당(12-03: 권예원). 비면 primary.
+      viralBanner: String(env.SLACK_ASSIGNEE_BB_VIRAL_BANNER || '').trim(),
       additional: String(env.SLACK_ASSIGNEE_BB_ADDITIONAL || '')
         .split(',').map((value) => value.trim()).filter(Boolean),
     },

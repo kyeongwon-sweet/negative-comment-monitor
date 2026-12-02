@@ -56,3 +56,17 @@ test('11-26 크봉 협찬 = 김보나(SLACK_ASSIGNEE_BB_SPONSORSHIP), 그 외는
   const b = loadSlackAssignees({ SLACK_ASSIGNEE_BB_PRIMARY: 'U_LEE' });
   assert.equal(assigneeForTarget({ productName: 'BB바', channelCategory: '협찬 (인플루언서)' }, b), 'U_LEE');
 });
+
+test('크봉 바이럴(배너) = 권예원(SLACK_ASSIGNEE_BB_VIRAL_BANNER), 바이럴(영상)·협찬은 기존 담당', () => {
+  const a = loadSlackAssignees({
+    SLACK_ASSIGNEE_BB_PRIMARY: 'U_LEE', SLACK_ASSIGNEE_BB_SPONSORSHIP: 'U_KIMBONA', SLACK_ASSIGNEE_BB_VIRAL_BANNER: 'U_KWON',
+  });
+  assert.equal(assigneeForTarget({ productName: 'BB바', channelCategory: '바이럴 (배너)' }, a), 'U_KWON');
+  const blocks = buildAlertBlocks({ url: 'https://x', channelCategory: '바이럴 (배너)', productName: 'BB바', extraAssignees: ['U_MAKER'] },
+    { id: 'c1', platform: 'instagram', text: '별로', risk: {} }, undefined, a);
+  assert.ok(blocks.some((x) => x.text?.text === '*담당자*\n<@U_KWON>'), '배너 카드는 권예원만');
+  assert.equal(assigneeForTarget({ productName: 'BB바', channelCategory: '바이럴 (영상)' }, a), 'U_LEE');
+  assert.equal(assigneeForTarget({ productName: 'BB바', channelCategory: '협찬 (인플루언서)' }, a), 'U_KIMBONA');
+  // 다른 상품 배너는 영향 없음.
+  assert.notEqual(assigneeForTarget({ productName: 'JD멜', channelCategory: '바이럴 (배너)' }, a), 'U_KWON');
+});

@@ -187,6 +187,8 @@ export function assigneeForTarget(target, assignees = {}) {
     // 크봉: 협찬(인플루언서·파워채널 전부)=김보나(11-26 사용자 지정), 그 외 전 카테고리(위성·온드·인지광고·
     // 바이럴·소유 YouTube 등)는 이재원(11-25). 협찬 담당이 비면 주담당으로.
     if (isSponsorship && assignees.bb?.sponsorship) return assignees.bb.sponsorship;
+    // 크봉 바이럴(배너)=권예원(SLACK_ASSIGNEE_BB_VIRAL_BANNER). 바이럴(영상)은 그대로 주담당.
+    if (isBanner && assignees.bb?.viralBanner) return assignees.bb.viralBanner;
     if (assignees.bb?.primary) return assignees.bb.primary;
   }
   // 온드미디어는 상품군 무관 전담(김바다). 위성채널은 상품군 무관 이세진(base satellite).
