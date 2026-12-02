@@ -125,11 +125,12 @@ test('12-02 재발방지: 방금 올라온 카드는 리마인드하지 않는�
   const calls = [];
   const summary = await runModerationExecutionWatchdog(CFG, async (input) => {
     calls.push(String(input));
+    if (String(input).includes('select=run_key')) return response(200, []); // 지난 리마인드 정리: 추적 중인 것 없음
     if (String(input).includes('/negative_comment_alerts')) return response(200, [{ ...fresh, id: 13491, slack_channel_id: 'C1', slack_ts: '1795998009.007709', hidden_confirmed: false }]);
     throw new Error(`unexpected ${input}`);
   }, NOW);
   assert.deepEqual(summary, { unresolved: 1, tooFresh: 1, groups: 0, alerted: 0, deduped: 0, reissued: 0, reissueFailed: 0 });
-  assert.equal(calls.length, 1);
+  assert.equal(calls.some((url) => url.includes('on_conflict') || url.includes('slack.com')), false, 'claim·게시 없음');
 });
 
 test('2026-10-21 재발방지: 수동 숨김 대상은 원래 카드가 살아 있을 때만 "처리 카드" 링크를 함께 준다', async () => {

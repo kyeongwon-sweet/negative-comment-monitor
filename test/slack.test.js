@@ -21,7 +21,7 @@ const assignees = {
 test('owned YouTube gets API buttons, organic TikTok gets manual-hide state', () => {
   assert.deepEqual(actionDefinitions({ platform: 'youtube', channelCategory: '온드미디어' }).map((item) => item[1]), ['hide', 'approve', 'hold', 'unhide']);
   assert.deepEqual(actionDefinitions({ platform: 'youtube', channelCategory: '위성채널_빙과' }).map((item) => item[1]), ['hide', 'approve', 'hold', 'unhide']);
-  assert.deepEqual(actionDefinitions({ platform: 'tiktok', channelCategory: '위성채널_빙과' }).map((item) => item[1]), ['manual_hide_required', 'hold', 'ignore']);
+  assert.deepEqual(actionDefinitions({ platform: 'tiktok', channelCategory: '위성채널_빙과' }).map((item) => item[1]), ['manual_hide_required', 'complete', 'hold', 'ignore']);
 });
 test('external channels only get complete and ignore buttons', () => {
   assert.deepEqual(actionDefinitions({ channelCategory: '유상협찬' }).map((item) => item[1]), ['complete', 'ignore']);

@@ -8,7 +8,9 @@ const managedActions = [['숨김', 'hide', 'danger'], ['승인', 'approve', 'pri
 const externalActions = [['✅ 완료', 'complete', 'primary'], ['🙈 무시', 'ignore']];
 const metaAdActions = [['숨김', 'hide', 'danger'], ['🙈 무시', 'ignore']];
 const tiktokAdActions = [['숨김', 'hide', 'danger'], ['숨김해제', 'unhide'], ['🙈 무시', 'ignore']];
-const manualHideActions = [['수동 숨김 필요', 'manual_hide_required', 'danger'], ['보류', 'hold'], ['🙈 무시', 'ignore']];
+// 봇이 숨길 수 없는 소유·위성 지면(틱톡 유기 등). 담당자가 플랫폼에서 직접 지웠거나 이미 없으면
+// [✅ 완료]로 닫는다(12-02: 버튼이 없어 처리하고도 닫을 방법이 없었고 리마인드가 계속 왔다).
+const manualHideActions = [['수동 숨김 필요', 'manual_hide_required', 'danger'], ['✅ 완료', 'complete', 'primary'], ['보류', 'hold'], ['🙈 무시', 'ignore']];
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));

@@ -305,11 +305,118 @@ async function postSlack(config, text, threadTs, fetchImpl) {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !payload.ok) throw new Error(`Slack API: ${payload.error || response.status}`);
+  return payload.ts || '';
+}
+
+// ── 리마인드 정리(12-02 사용자 요청) ─────────────────────────────────────────────
+// 리마인드를 보낸 뒤 담당자가 [완료]를 누르면 카드가 지워져 리마인드의 '처리 카드' 링크가 죽는다.
+// 보낸 리마인드마다 링크로 안내한 행 ID를 원장에 남겨 두고, 주기적으로(메인 감시 ~45분·워치독 3시간)
+// 처리된 줄은 '✅ 처리됨'으로 바꾸고, 전부 처리되면 메시지 전체를 '처리 완료'로 바꾼다.
+// 원장 키: moderation-reminder:<channel>:<ts>:<생략건수>:,id1,id2,  (추가 테이블 없이 기존 원장 재사용)
+const REMINDER_PREFIX = 'moderation-reminder:';
+export const REMINDER_TRACK_DAYS = 7;
+
+export function reminderRunKey(channel, ts, rowIds, omitted = 0) {
+  return `${REMINDER_PREFIX}${channel}:${ts}:${Math.max(0, Number(omitted) || 0)}:,${rowIds.join(',')},`;
+}
+
+export function parseReminderRunKey(runKey) {
+  const m = String(runKey || '').match(/^moderation-reminder:([^:]+):([0-9.]+):(\d+):,([0-9,]*),$/);
+  if (!m) return null;
+  return { channel: m[1], ts: m[2], omitted: Number(m[3]), rowIds: m[4].split(',').filter(Boolean) };
+}
+
+async function trackReminder(config, { channel, ts, rowIds, omitted, date }, fetchImpl) {
+  if (!channel || !ts || !rowIds.length) return;
+  await fetchImpl(`${config.supabaseUrl}/rest/v1/cost_usage_ledger?on_conflict=run_key`, {
+    method: 'POST',
+    headers: headers(config, { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=minimal' }),
+    body: JSON.stringify({ run_key: reminderRunKey(channel, ts, rowIds, omitted), kst_date: date, apify_usd: 0, anthropic_usd: 0 }),
+  }).catch(() => {});
+}
+
+// 리마인드 본문을 처리 상태에 맞게 다시 쓴다. 링크 줄('• <')은 원장 rowIds와 같은 순서다.
+// 바뀐 게 없으면 null, 전부 처리됐으면 done=true.
+export function rewriteReminderText(text, tracked, resolvedIds) {
+  const lines = String(text || '').split('\n');
+  let index = 0;
+  let changed = false;
+  const out = lines.map((line) => {
+    if (!line.startsWith('• <') && !line.startsWith('• ✅')) return line;
+    const id = tracked.rowIds[index];
+    index += 1;
+    if (id && resolvedIds.has(id) && !line.startsWith('• ✅')) { changed = true; return '• ✅ 처리됨'; }
+    return line;
+  });
+  const done = tracked.rowIds.length > 0 && tracked.rowIds.every((id) => resolvedIds.has(id));
+  if (done) {
+    const head = (lines[0] || '').replace('⚠️ *실제 숨김 미확인*', '✅ *처리 완료*');
+    const tail = tracked.omitted > 0 ? [`나머지 ${tracked.omitted}건은 아직 처리 전이면 다음 리마인드에서 다시 알립니다.`] : [];
+    return { text: [head, `이 리마인드에 있던 ${tracked.rowIds.length}건은 모두 처리됐습니다.`, ...tail].join('\n'), done: true };
+  }
+  return changed ? { text: out.join('\n'), done: false } : null;
+}
+
+export async function refreshTrackedReminders(config, fetchImpl = fetch, now = Date.now()) {
+  const since = kstDate(now - REMINDER_TRACK_DAYS * 86_400_000);
+  const ledgerUrl = new URL(`${config.supabaseUrl}/rest/v1/cost_usage_ledger`);
+  ledgerUrl.searchParams.set('select', 'run_key');
+  ledgerUrl.searchParams.set('run_key', `like.${REMINDER_PREFIX}*`);
+  ledgerUrl.searchParams.set('kst_date', `gte.${since}`);
+  ledgerUrl.searchParams.set('order', 'run_key');
+  ledgerUrl.searchParams.set('limit', '500');
+  const ledgerResponse = await fetchImpl(ledgerUrl, { headers: headers(config) });
+  if (!ledgerResponse.ok) throw new Error(`Reminder ledger lookup failed (${ledgerResponse.status})`);
+  const tracked = (await ledgerResponse.json()).map((row) => ({ runKey: row.run_key, ...parseReminderRunKey(row.run_key) }))
+    .filter((t) => t.ts);
+  const summary = { tracked: tracked.length, updated: 0, completed: 0, gone: 0 };
+  if (!tracked.length) return summary;
+
+  const allIds = [...new Set(tracked.flatMap((t) => t.rowIds))];
+  const stillOpen = new Set();
+  for (let i = 0; i < allIds.length; i += 100) {
+    const url = new URL(`${config.supabaseUrl}/rest/v1/negative_comment_alerts`);
+    url.searchParams.set('select', 'id,review_decision,hidden_confirmed');
+    url.searchParams.set('id', `in.(${allIds.slice(i, i + 100).join(',')})`);
+    const response = await fetchImpl(url, { headers: headers(config) });
+    if (!response.ok) throw new Error(`Reminder row lookup failed (${response.status})`);
+    for (const row of await response.json()) if (isUnresolvedModeration(row)) stillOpen.add(String(row.id));
+  }
+  // 조회에서 사라진 행(삭제)도 더는 처리할 게 없으므로 처리된 것으로 본다.
+  const resolvedIds = new Set(allIds.filter((id) => !stillOpen.has(id)));
+
+  for (const t of tracked) {
+    if (!t.rowIds.some((id) => resolvedIds.has(id))) continue;
+    const url = new URL('https://slack.com/api/conversations.replies');
+    url.searchParams.set('channel', t.channel);
+    url.searchParams.set('ts', t.ts);
+    url.searchParams.set('limit', '1');
+    const payload = await (await fetchImpl(url, { headers: { Authorization: `Bearer ${config.slackBotToken}` } })).json().catch(() => ({}));
+    const message = payload.ok ? (payload.messages || []).find((m) => m.ts === t.ts) : null;
+    const forget = async () => fetchImpl(`${config.supabaseUrl}/rest/v1/cost_usage_ledger?run_key=eq.${encodeURIComponent(t.runKey)}`, {
+      method: 'DELETE', headers: headers(config, { Prefer: 'return=minimal' }),
+    }).catch(() => {});
+    if (!message) {
+      if (payload.ok || CARD_GONE_ERRORS.has(payload.error)) { summary.gone += 1; await forget(); }
+      continue;
+    }
+    const rewritten = rewriteReminderText(message.text, t, resolvedIds);
+    if (!rewritten) continue;
+    const result = await slackCall(config, 'chat.update', { channel: t.channel, ts: t.ts, text: rewritten.text }, fetchImpl);
+    if (!result.ok) continue;
+    summary.updated += 1;
+    if (rewritten.done) { summary.completed += 1; await forget(); }
+  }
+  return summary;
 }
 
 export async function runModerationExecutionWatchdog(
   config = loadModerationExecutionWatchdogConfig(), fetchImpl = fetch, now = Date.now(),
 ) {
+  // 새 리마인드를 보내기 전에 지난 리마인드의 처리된 줄부터 정리한다(실패해도 리마인드는 계속).
+  const refreshed = await refreshTrackedReminders(config, fetchImpl, now)
+    .catch((error) => ({ error: String(error.message || error) }));
+  if (refreshed.error) console.error(`[moderation-execution-watchdog] reminder refresh: ${refreshed.error}`);
   const allRows = await loadUnresolvedModerationRows(config, fetchImpl);
   // 방금 올라온 카드는 카드 자체가 알림이다. 처리할 시간이 지난 건만 리마인드한다(reminderDue).
   const rows = allRows.filter((row) => reminderDue(row, config, now));
@@ -337,7 +444,12 @@ export async function runModerationExecutionWatchdog(
       const reissue = await reissueDeadCards(config, manualShown, threadTs, fetchImpl);
       reissued += reissue.reissued;
       reissueFailed += reissue.failed;
-      await postSlack(config, buildUnresolvedMessage(config, group), threadTs, fetchImpl);
+      const reminderTs = await postSlack(config, buildUnresolvedMessage(config, group), threadTs, fetchImpl);
+      const shownIds = group.rows.slice(0, config.maxLinksPerMessage).map((row) => String(row.id)).filter(Boolean);
+      await trackReminder(config, {
+        channel: config.slackChannelId, ts: reminderTs, rowIds: shownIds,
+        omitted: group.rows.length - shownIds.length, date,
+      }, fetchImpl);
       alerted += 1;
     } catch (error) {
       await releaseClaim(config, claim.runKey, fetchImpl);
