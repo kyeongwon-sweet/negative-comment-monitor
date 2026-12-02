@@ -19,9 +19,26 @@ export function normalizeComment(platform, item, fallbackUrl) {
     timestamp: String(first(item, ['timestamp', 'createdAt', 'createTime', 'published_at', 'publishedAt', 'date'])).trim(),
     likeCount: Number(first(item, ['likesCount', 'like_count', 'likeCount', 'likes', 'diggCount']) || 0),
   };
-  const parentId = String(first(item, ['conversationId', 'inReplyToId', 'parentId'])).trim();
+  // 답글(대댓글)이면 원댓글 ID. TikTok 댓글 액터는 repliesToId(최상위는 null)로 준다.
+  // 12-02: 위성 틱톡 답글이 쿠팡 파트너스 고정댓글 아래 숨어 담당자가 "게시물에 댓글이 없다"고 헤맸다.
+  const parentId = String(first(item, ['conversationId', 'inReplyToId', 'parentId', 'repliesToId', 'replyToId', 'reply_to_id', 'parentCommentId'])).trim();
   if (parentId) normalized.parentId = parentId;
   return normalized;
+}
+
+// 같은 게시물 댓글 묶음 안에서 답글의 원댓글을 찾아 작성자·내용을 붙인다(카드에 "어느 댓글 아래"인지 표시).
+// 원댓글이 묶음에 없으면(수집 범위 밖) 답글 표시만 하고 원댓글 정보는 비운다.
+export function attachReplyParents(comments) {
+  const byId = new Map(comments.filter((c) => c?.id).map((c) => [String(c.id), c]));
+  for (const comment of comments) {
+    if (!comment?.parentId) continue;
+    const parent = byId.get(String(comment.parentId));
+    if (parent) {
+      comment.parentUsername = parent.username || '';
+      comment.parentText = parent.text || '';
+    }
+  }
+  return comments;
 }
 
 export function normalizeDataset(platform, items, fallbackUrl) {

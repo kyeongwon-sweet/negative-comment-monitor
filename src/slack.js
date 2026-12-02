@@ -250,6 +250,13 @@ export function buildAlertBlocks(target, comment, managedCategories = ['온드�
   // 링크는 댓글 직링크(instagram + 숫자 comment id일 때). 공개 지면 댓글은 클릭 시 그 댓글로 점프.
   const linkUrl = commentDeepLink(target.url, comment.platform, comment.id);
   const mainLine = `<${linkUrl}|${channel}>${companyPart} / ${author} / ${text}`;
+  // 답글(대댓글)은 게시물 댓글 목록에 바로 안 보인다(12-02 위성 틱톡: 쿠팡 파트너스 고정댓글 아래 답글을
+  // 담당자가 못 찾음). 어느 댓글 아래 답글인지 카드에 적는다.
+  const replyLine = comment.parentId
+    ? (comment.parentUsername
+      ? `↳ *답글(대댓글)* — *${esc(comment.parentUsername)}* 님 댓글 「${esc(truncate(String(comment.parentText || '').replace(/\s+/g, ' ').trim(), 30))}」 아래 '답글 보기'를 펼쳐야 보입니다`
+      : '↳ *답글(대댓글)* — 원댓글 아래 \'답글 보기\'를 펼쳐야 보입니다')
+    : '';
   const baseAssignee = assigneeForTarget(target, assignees);
   const extras = (Array.isArray(target.extraAssignees) ? target.extraAssignees : []).filter(Boolean);
   // 인지 광고(메타·틱톡·유튜브) 카드는 제작자(영상담당자)만 태그한다(부모 스레드 담당자는 별도 유지).
@@ -309,6 +316,7 @@ export function buildAlertBlocks(target, comment, managedCategories = ['온드�
     { type: 'header', text: { type: 'plain_text', text: `🚨 부정댓글 감지 — ${comment.platform}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*[${esc(productLabel(productGroup(target.productName)))}] ${esc(target.channelCategory || '-')}*` } },
     { type: 'section', text: { type: 'mrkdwn', text: mainLine } },
+    ...(replyLine ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: replyLine }] }] : []),
     { type: 'section', fields: [
       { type: 'mrkdwn', text: '*현재상태*\n미처리 ⏳' },
       { type: 'mrkdwn', text: `*작성시간*\n${formatKst(comment.timestamp)}` },

@@ -1,7 +1,7 @@
 import { loadConfig } from './config.js';
 import { runActorBatches } from './apify.js';
 import { fetchTargets, submitResult } from './gas.js';
-import { normalizeDataset } from './normalize.js';
+import { attachReplyParents, normalizeDataset } from './normalize.js';
 import { detectPlatform, filterEligibleSponsorships, groupApifyTargets } from './routing.js';
 import { classifyTargetsBatched, deferredEntryKeys } from './hybrid-classify.js';
 import { sendAlert, buildViralCopyMessage, postThreadText } from './slack.js';
@@ -196,6 +196,8 @@ export async function runMonitor(config = loadConfig()) {
       for (const success of batchResult.successes) {
         const normalized = normalizeDataset(platform, success.items, '');
         platformSummary.items += normalized.length;
+        // 답글 식별이 실제로 작동하는지 확인용(개수만, 공개 레포라 내용은 남기지 않음).
+        platformSummary.replyComments = (platformSummary.replyComments || 0) + normalized.filter((c) => c.parentId).length;
         platformSummary.succeededTargets += success.targets.length;
         apifyCommentsByPlatform[platform] = (apifyCommentsByPlatform[platform] || 0) + normalized.length;
         const single = success.targets.length === 1;   // 단일 대상 배치면 URL 없는 댓글도 그 대상 소속
@@ -208,6 +210,7 @@ export async function runMonitor(config = loadConfig()) {
             if (single) return true;                              // 단일 대상 배치 예외
             return comment.url && comment.url === target.url;     // 그 외 정확 URL 일치만
           });
+          attachReplyParents(targetComments);   // 답글이면 원댓글 작성자·내용을 카드에 보여 주기 위해
           entries.push({ target, comments: targetComments });
           scrapedTargets.push(target);   // 성공 청크만 last_count 갱신 대상
         }
