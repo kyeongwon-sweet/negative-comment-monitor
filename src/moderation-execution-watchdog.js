@@ -41,7 +41,24 @@ export function loadModerationExecutionWatchdogConfig(env = process.env, now = D
       .split(',').map((value) => value.trim()).filter(Boolean),
     maxLinksPerMessage: Math.max(1, Math.min(30, Number(env.MODERATION_WATCHDOG_MAX_LINKS || 12))),
     reissuePostIntervalMs: Math.max(0, Number(env.MODERATION_WATCHDOG_REISSUE_INTERVAL_MS ?? 1100) || 0),
+    // 리마인드는 담당자가 처리할 시간을 준 뒤에만 보낸다(12-02 사용자 지적). 11-30 크봉 협찬 12건:
+    // 카드 09:20 → 리마인드 09:42(22분 뒤) → 담당자가 09:55에 전부 [완료](카드 삭제) → 리마인드의
+    // '처리 카드' 링크가 전부 죽은 링크로 남아 "이 링크를 열 수 없음". 미결·보류·수동숨김은 하루,
+    // 봇 숨김 실행 미확인(API)은 자동 재시도 시간을 감안해 2시간 지나야 리마인드 대상.
+    reminderMinAgeHours: Math.max(0, Number(env.MODERATION_WATCHDOG_MIN_AGE_HOURS ?? 24)),
+    pendingHideMinAgeHours: Math.max(0, Number(env.MODERATION_WATCHDOG_PENDING_MIN_AGE_HOURS ?? 2)),
   };
+}
+
+// 알림 후 충분히 지났는지. alerted_at이 없으면(레거시) 리마인드 대상으로 둔다(놓치는 쪽보다 안전).
+export function reminderDue(row, config, now = Date.now()) {
+  const alertedAt = Date.parse(row?.alerted_at || '');
+  if (!Number.isFinite(alertedAt)) return true;
+  const kind = unresolvedKind({ ...row, ...targetFromRow(row) }, config.managedChannelCategories);
+  const minHours = kind === 'hide_pending_confirmation'
+    ? Number(config.pendingHideMinAgeHours ?? 2)
+    : Number(config.reminderMinAgeHours ?? 24);
+  return now - alertedAt >= minHours * 3600_000;
 }
 
 export async function loadUnresolvedModerationRows(config, fetchImpl = fetch) {
@@ -293,7 +310,10 @@ async function postSlack(config, text, threadTs, fetchImpl) {
 export async function runModerationExecutionWatchdog(
   config = loadModerationExecutionWatchdogConfig(), fetchImpl = fetch, now = Date.now(),
 ) {
-  const rows = await loadUnresolvedModerationRows(config, fetchImpl);
+  const allRows = await loadUnresolvedModerationRows(config, fetchImpl);
+  // 방금 올라온 카드는 카드 자체가 알림이다. 처리할 시간이 지난 건만 리마인드한다(reminderDue).
+  const rows = allRows.filter((row) => reminderDue(row, config, now));
+  const tooFresh = allRows.length - rows.length;
   const groups = groupUnresolvedModerationRows(rows, config);
   const date = kstDate(now);
   let alerted = 0;
@@ -324,7 +344,7 @@ export async function runModerationExecutionWatchdog(
       throw error;
     }
   }
-  return { unresolved: rows.length, groups: groups.length, alerted, deduped, reissued, reissueFailed };
+  return { unresolved: allRows.length, tooFresh, groups: groups.length, alerted, deduped, reissued, reissueFailed };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

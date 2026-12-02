@@ -98,10 +98,38 @@ test('워치독은 일일 멱등 claim 뒤 기존 담당 스레드에만 알리�
   };
   const first = await runModerationExecutionWatchdog(CFG, fetchImpl, Date.parse('2026-09-22T09:00:00Z'));
   const second = await runModerationExecutionWatchdog(CFG, fetchImpl, Date.parse('2026-09-22T10:00:00Z'));
-  assert.deepEqual(first, { unresolved: 2, groups: 1, alerted: 1, deduped: 0, reissued: 0, reissueFailed: 0 });
-  assert.deepEqual(second, { unresolved: 2, groups: 1, alerted: 0, deduped: 1, reissued: 0, reissueFailed: 0 });
+  assert.deepEqual(first, { unresolved: 2, tooFresh: 0, groups: 1, alerted: 1, deduped: 0, reissued: 0, reissueFailed: 0 });
+  assert.deepEqual(second, { unresolved: 2, tooFresh: 0, groups: 1, alerted: 0, deduped: 1, reissued: 0, reissueFailed: 0 });
   assert.equal(slackBodies.length, 1);
   assert.equal(slackBodies[0].thread_ts, 'parent.1');
+});
+
+test('12-02 재발방지: 방금 올라온 카드는 리마인드하지 않는다(미결 24시간·봇 숨김 확인 대기 2시간)', async () => {
+  const { reminderDue } = await import('../src/moderation-execution-watchdog.js');
+  const NOW = Date.parse('2026-11-30T00:42:00Z'); // 11-30 09:42 KST (실제 리마인드 시각)
+  const ago = (min) => new Date(NOW - min * 60_000).toISOString();
+  // 실제 사례: 크봉 협찬 IG 카드 09:20 → 22분 뒤 리마인드 → 09:55 전부 [완료] → 리마인드 링크가 모두 죽음.
+  const fresh = { platform: 'instagram', review_decision: null, product_name: 'BB', channel_category: '협찬 (인플루언서)', alerted_at: ago(22) };
+  assert.equal(reminderDue(fresh, CFG, NOW), false);
+  assert.equal(reminderDue({ ...fresh, alerted_at: ago(23 * 60) }, CFG, NOW), false);
+  assert.equal(reminderDue({ ...fresh, alerted_at: ago(24 * 60) }, CFG, NOW), true);
+  assert.equal(reminderDue({ ...fresh, review_decision: 'hold', alerted_at: ago(60) }, CFG, NOW), false);
+  // 소유 YouTube 봇 숨김 실행 미확인은 2시간 뒤부터.
+  const pending = { platform: 'youtube', source: null, review_decision: 'hide', product_name: 'JD멜', channel_category: '온드미디어', alerted_at: ago(60) };
+  assert.equal(reminderDue(pending, CFG, NOW), false);
+  assert.equal(reminderDue({ ...pending, alerted_at: ago(121) }, CFG, NOW), true);
+  // alerted_at 없는 레거시 행은 리마인드 대상(놓치지 않게).
+  assert.equal(reminderDue({ ...fresh, alerted_at: null }, CFG, NOW), true);
+
+  // 실행 경로: 신선한 행만 있으면 claim·스레드·게시 모두 하지 않는다.
+  const calls = [];
+  const summary = await runModerationExecutionWatchdog(CFG, async (input) => {
+    calls.push(String(input));
+    if (String(input).includes('/negative_comment_alerts')) return response(200, [{ ...fresh, id: 13491, slack_channel_id: 'C1', slack_ts: '1795998009.007709', hidden_confirmed: false }]);
+    throw new Error(`unexpected ${input}`);
+  }, NOW);
+  assert.deepEqual(summary, { unresolved: 1, tooFresh: 1, groups: 0, alerted: 0, deduped: 0, reissued: 0, reissueFailed: 0 });
+  assert.equal(calls.length, 1);
 });
 
 test('2026-10-21 재발방지: 수동 숨김 대상은 원래 카드가 살아 있을 때만 "처리 카드" 링크를 함께 준다', async () => {
