@@ -221,6 +221,14 @@ export async function runMonitor(config = loadConfig()) {
             if (Array.isArray(item?.[key]) && item[key].length) replyFieldHits[`${key}[]`] = (replyFieldHits[`${key}[]`] || 0) + item[key].length;
           }
         }
+        // 답글 '있다고 표시된' 댓글 수 vs 실제로 받은 답글 수(12-03): 인스타 액터가 repliesCount>0인데 replies를 비워 주는지 확인.
+        for (const item of success.items || []) {
+          const declared = Number(item?.repliesCount ?? item?.replyCommentTotal ?? 0);
+          if (declared > 0) {
+            platformSummary.declaredReplyParents = (platformSummary.declaredReplyParents || 0) + 1;
+            platformSummary.declaredReplies = (platformSummary.declaredReplies || 0) + declared;
+          }
+        }
         platformSummary.replyFieldHits = replyFieldHits;
         // 액터 오류 항목·빈 대상 진단(12-03): 오류 항목(error/errorDescription) 수와 대표 사유, 댓글 0개로 끝난 대상 수.
         // 오류 사유는 Apify 고정 문구(댓글 내용 아님)라 공개 로그에 남겨도 된다.
