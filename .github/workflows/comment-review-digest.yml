@@ -1,0 +1,67 @@
+name: Comment review digest
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Read-only verification (no Slack post or ledger write)
+        type: boolean
+        default: true
+
+concurrency:
+  group: comment-review-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - name: Send comment review digest
+        run: node src/comment-review-digest.js ${{ !inputs.dry_run && '--send' || '' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+          SLACK_ROUTING_EFFECTIVE_DATE_KST: ${{ vars.SLACK_ROUTING_EFFECTIVE_DATE_KST }}
+          SLACK_ASSIGNEE_OTHER: ${{ vars.SLACK_ASSIGNEE_OTHER }}
+          SLACK_ASSIGNEE_P_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_P_ADDITIONAL }}
+          SLACK_ASSIGNEE_JD_VIRAL: ${{ vars.SLACK_ASSIGNEE_JD_VIRAL }}
+          SLACK_ASSIGNEE_PBACHI: ${{ vars.SLACK_ASSIGNEE_PBACHI }}
+          SLACK_ASSIGNEE_BB_PRIMARY: ${{ vars.SLACK_ASSIGNEE_BB_PRIMARY }}
+          SLACK_ASSIGNEE_BB_SPONSORSHIP: ${{ vars.SLACK_ASSIGNEE_BB_SPONSORSHIP }}
+          SLACK_ASSIGNEE_BB_VIRAL_BANNER: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_BANNER }}
+          SLACK_ASSIGNEE_BB_VIRAL_VIDEO: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_VIDEO }}
+          SLACK_ASSIGNEE_BB_AWARENESS: ${{ vars.SLACK_ASSIGNEE_BB_AWARENESS }}
+          SLACK_ASSIGNEE_JD_AWARENESS: ${{ vars.SLACK_ASSIGNEE_JD_AWARENESS }}
+          SLACK_ASSIGNEE_SATELLITE_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_SATELLITE_OVERRIDE }}
+          SLACK_ASSIGNEE_BB_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_BB_ADDITIONAL }}
+          SLACK_ASSIGNEE_PBACHI_MUKSTAR: ${{ vars.SLACK_ASSIGNEE_PBACHI_MUKSTAR }}
+          SLACK_ASSIGNEE_PBACHI_VIRAL: ${{ vars.SLACK_ASSIGNEE_PBACHI_VIRAL }}
+          SLACK_ASSIGNEE_SPONSORSHIP_CREATORS: ${{ vars.SLACK_ASSIGNEE_SPONSORSHIP_CREATORS }}
+          SLACK_ASSIGNEE_PBACHI_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_PBACHI_OVERRIDE }}
+          SLACK_ASSIGNEE_P_OWNED_YOUTUBE: ${{ vars.SLACK_ASSIGNEE_P_OWNED_YOUTUBE }}
+          SLACK_ASSIGNEE_JD_PRIMARY: ${{ vars.SLACK_ASSIGNEE_JD_PRIMARY }}
+          SLACK_ASSIGNEE_SATELLITE: ${{ vars.SLACK_ASSIGNEE_SATELLITE }}
+          SLACK_ASSIGNEE_VIRAL_BANNER: ${{ vars.SLACK_ASSIGNEE_VIRAL_BANNER }}
+          SLACK_ASSIGNEE_VIRAL_VIDEO_OWNED: ${{ vars.SLACK_ASSIGNEE_VIRAL_VIDEO_OWNED }}
+          SLACK_ASSIGNEE_OWNED: ${{ vars.SLACK_ASSIGNEE_OWNED }}
+          SLACK_ASSIGNEE_AWARENESS: ${{ vars.SLACK_ASSIGNEE_AWARENESS }}
+          SLACK_ASSIGNEE_AWARENESS_NEXT: ${{ vars.SLACK_ASSIGNEE_AWARENESS_NEXT }}
+          SLACK_ASSIGNEE_SPONSORSHIP: ${{ vars.SLACK_ASSIGNEE_SPONSORSHIP }}
+          SLACK_ASSIGNEE_JD_SATELLITE: ${{ vars.SLACK_ASSIGNEE_JD_SATELLITE }}
+          SLACK_ASSIGNEE_JD_SATELLITE_NEXT: ${{ vars.SLACK_ASSIGNEE_JD_SATELLITE_NEXT }}
+          SLACK_ASSIGNEE_P_AWARENESS: ${{ vars.SLACK_ASSIGNEE_P_AWARENESS }}
+          SLACK_ASSIGNEE_P_POWER_CHANNEL: ${{ vars.SLACK_ASSIGNEE_P_POWER_CHANNEL }}
+          SLACK_ASSIGNEE_P_SPONSORSHIP: ${{ vars.SLACK_ASSIGNEE_P_SPONSORSHIP }}
+          SLACK_ASSIGNEE_P_VIRAL_BANNER: ${{ vars.SLACK_ASSIGNEE_P_VIRAL_BANNER }}
+          SLACK_ASSIGNEE_P_VIRAL_VIDEO: ${{ vars.SLACK_ASSIGNEE_P_VIRAL_VIDEO }}
+          SLACK_ASSIGNEE_JG_PRIMARY: ${{ vars.SLACK_ASSIGNEE_JG_PRIMARY }}
+          SLACK_ASSIGNEE_JG_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_JG_ADDITIONAL }}
