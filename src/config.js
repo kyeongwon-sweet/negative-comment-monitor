@@ -59,6 +59,8 @@ export function loadSlackAssignees(env = process.env, now = Date.now()) {
   const nextRoutingActive = scheduledRoutingActive(env.SLACK_ROUTING_EFFECTIVE_DATE_KST, now);
   return {
     satellite: String(env.SLACK_ASSIGNEE_SATELLITE || '').trim(),
+    // 공통 위성 담당 변경. 파인트·제과는 기존 상품/공통 슬롯을 유지한다.
+    satelliteOverride: String(env.SLACK_ASSIGNEE_SATELLITE_OVERRIDE || '').trim(),
     viralBanner: String(env.SLACK_ASSIGNEE_VIRAL_BANNER || '').trim(),
     viralVideoOwned: String(env.SLACK_ASSIGNEE_VIRAL_VIDEO_OWNED || '').trim(),
     other: String(env.SLACK_ASSIGNEE_OTHER || '').trim(),
@@ -76,9 +78,10 @@ export function loadSlackAssignees(env = process.env, now = Date.now()) {
     awareness: scheduledAssignee(env, 'SLACK_ASSIGNEE_AWARENESS', 'SLACK_ASSIGNEE_AWARENESS_NEXT', nextRoutingActive),
     sponsorship: String(env.SLACK_ASSIGNEE_SPONSORSHIP || '').trim(),
     jd: {
-      // 쫀득바: 위성채널·바이럴(배너/영상)=김어진, 그 외 전 카테고리는 대표 담당(primary=김바다).
+      // 쫀득바: 바이럴·인지 전용 담당, 협찬과 기타는 대표 담당(primary).
       primary: String(env.SLACK_ASSIGNEE_JD_PRIMARY || '').trim(),
       viral: String(env.SLACK_ASSIGNEE_JD_VIRAL || '').trim(),
+      awareness: String(env.SLACK_ASSIGNEE_JD_AWARENESS || '').trim(),
       satellite: scheduledAssignee(env, 'SLACK_ASSIGNEE_JD_SATELLITE', 'SLACK_ASSIGNEE_JD_SATELLITE_NEXT', nextRoutingActive),
     },
     p: {
@@ -98,14 +101,14 @@ export function loadSlackAssignees(env = process.env, now = Date.now()) {
       additional: String(env.SLACK_ASSIGNEE_JG_ADDITIONAL || '')
         .split(',').map((value) => value.trim()).filter(Boolean),
     },
-    // 크봉(크런치봉봉, 판정=src/kbong.js): 전 카테고리 주담당 이재원(2026-11-25 사용자 지정).
-    // additional은 카드에만 함께 태그(현재 비어 있음). 부모 스레드는 주담당 1명만(제과 jg와 같은 규칙).
+    // 크봉(판정=src/kbong.js): 지정 카테고리 외에는 대표 담당 이재원.
+    // additional은 전담 카테고리가 아닌 일반 카드에만 함께 태그한다.
     bb: {
       primary: String(env.SLACK_ASSIGNEE_BB_PRIMARY || '').trim(),
-      // 크봉 협찬(인플루언서·파워채널/먹스타·파워채널/매거진) 담당(11-26: 김보나). 비면 primary.
       sponsorship: String(env.SLACK_ASSIGNEE_BB_SPONSORSHIP || '').trim(),
-      // 크봉 바이럴(배너) 댓글관리 담당(12-03: 권예원). 비면 primary.
       viralBanner: String(env.SLACK_ASSIGNEE_BB_VIRAL_BANNER || '').trim(),
+      viralVideo: String(env.SLACK_ASSIGNEE_BB_VIRAL_VIDEO || '').trim(),
+      awareness: String(env.SLACK_ASSIGNEE_BB_AWARENESS || '').trim(),
       additional: String(env.SLACK_ASSIGNEE_BB_ADDITIONAL || '')
         .split(',').map((value) => value.trim()).filter(Boolean),
     },

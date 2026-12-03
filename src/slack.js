@@ -144,13 +144,32 @@ export function sponsorshipCreatorAssignee(target, rules = []) {
   return matches.length ? matches[0].assignee : '';
 }
 
-// 담당자 라우팅 = (상품군 × 채널카테고리).
-//   - JD(쫀득바)는 위성채널만 김보나, 그 외 전 카테고리는 대표 담당 김바다(primary) 하나로.
-//   - P(파인트)의 지정 조합은 해당 담당자로.
-//   - 그 외(기타 제품 DB·C·ZB·BA 등 + 기타 채널 + 미지정 조합)는 모두 담당자 other(황경원).
+// 지정한 제품×카테고리는 스레드와 개별 카드에 같은 담당자 한 명을 사용한다.
+// 소유 YouTube는 기존 스레드 라우팅과 동일하게 인지 영상 담당자에게 배정한다.
+function fixedCommentAssignee(group, category, assignees) {
+  if (category.includes('위성채널') && group !== 'p' && group !== 'jg' && assignees.satelliteOverride) {
+    return assignees.satelliteOverride;
+  }
+  if (group !== 'jd' && group !== 'bb') return '';
+  const product = assignees[group];
+  if (category.includes('위성채널')) return '';
+  if (category.includes('인지') || category.includes('소유 youtube')) return product?.awareness || '';
+  if (category.includes('협찬')) return (group === 'jd' ? product?.primary : product?.sponsorship) || '';
+  if (category.includes('바이럴')) {
+    const banner = category.includes('배너');
+    const video = category.includes('영상');
+    if (group === 'jd' && (banner || video)) return product?.viral || '';
+    if (group === 'bb' && banner) return product?.viralBanner || '';
+    if (group === 'bb' && video) return product?.viralVideo || '';
+  }
+  return '';
+}
+
 export function assigneeForTarget(target, assignees = {}) {
   const category = String(target?.channelCategory || '').trim().toLowerCase();
   const group = productGroup(target?.productName);
+  const fixed = fixedCommentAssignee(group, category, assignees);
+  if (fixed) return fixed;
   const isBanner = category.includes('바이럴') && category.includes('배너');
   const isVideo = category.includes('바이럴') && category.includes('영상');
   const isSatellite = category.includes('위성채널');
@@ -161,17 +180,15 @@ export function assigneeForTarget(target, assignees = {}) {
   const isAwareness = category.includes('인지'); // 인지(메타) 광고 부정댓글 전용 담당자
   if (group === 'pbachi') {
     // 바치케(2026-11-05 사용자 지정): 협찬 (파워채널/먹스타)·(인플루언서=먹방러)=김보나, 바이럴(배너·영상)=박채현,
-    // 그 외(인지광고·협찬 매거진·온드·소유 YouTube·위성 등)는 바치케 전담(이재원).
+    // 그 외(인지광고·협찬 매거진·온드·소유 YouTube 등)는 바치케 전담(이재원).
     // (떵개 바치케 협찬 '카드'의 김유진 태그는 buildAlertBlocks의 크리에이터 규칙이 처리한다 — 부모 스레드는 여기 규칙.)
     const isMukstarOrInfluencer = category.includes('먹스타') || category.includes('인플루언서');
     if (isSponsorship && isMukstarOrInfluencer && assignees.pbachiMukstar) return assignees.pbachiMukstar;
     if ((isBanner || isVideo) && assignees.pbachiViral) return assignees.pbachiViral;
     if (assignees.pbachi) return assignees.pbachi;
   } else if (group === 'jd') {
-    // 쫀득바: 위성채널·바이럴(배너/영상)=김어진, 그 외 전 카테고리(인지광고·협찬·온드·소유YouTube 등)는
-    // 대표 담당(김바다). 위성은 base satellite로 폴백해 최소한 위성 담당이 유지되게 한다.
+    // 전용 담당 미설정 시 위성은 기존 위성 슬롯, 나머지는 대표 담당으로 폴백한다.
     if (isSatellite) return assignees.jd?.satellite || assignees.satellite || '';
-    if ((isBanner || isVideo) && assignees.jd?.viral) return assignees.jd.viral;
     if (assignees.jd?.primary) return assignees.jd.primary;
   } else if (group === 'p') {
     if (isAwareness && assignees.p?.awareness) return assignees.p.awareness;           // 파인트 인지광고 주담당(카드엔 p.additional 동반)
@@ -184,14 +201,10 @@ export function assigneeForTarget(target, assignees = {}) {
     // 제과는 카테고리 구분 없이 모현진을 부모 스레드 대표 담당자로 쓴다.
     if (assignees.jg?.primary) return assignees.jg.primary;
   } else if (group === 'bb') {
-    // 크봉: 협찬(인플루언서·파워채널 전부)=김보나(11-26 사용자 지정), 그 외 전 카테고리(위성·온드·인지광고·
-    // 바이럴·소유 YouTube 등)는 이재원(11-25). 협찬 담당이 비면 주담당으로.
-    if (isSponsorship && assignees.bb?.sponsorship) return assignees.bb.sponsorship;
-    // 크봉 바이럴(배너)=권예원(SLACK_ASSIGNEE_BB_VIRAL_BANNER). 바이럴(영상)은 그대로 주담당.
-    if (isBanner && assignees.bb?.viralBanner) return assignees.bb.viralBanner;
+    // 전용 담당 미설정 또는 기타 카테고리는 대표 담당으로 폴백한다.
     if (assignees.bb?.primary) return assignees.bb.primary;
   }
-  // 온드미디어는 상품군 무관 전담(김바다). 위성채널은 상품군 무관 이세진(base satellite).
+  // 제품별 규칙이 없는 온드·위성은 기존 카테고리 폴백을 사용한다.
   if (isOwned && assignees.owned) return assignees.owned;
   if (isSatellite && assignees.satellite) return assignees.satellite;
   // 인지 광고는 상품군과 무관하게 전용 담당자로. 미지정이면 기존 기본값(other)로 폴백.
@@ -261,14 +274,12 @@ export function buildAlertBlocks(target, comment, managedCategories = ['온드�
       ? `↳ *답글(대댓글)* — *${esc(comment.parentUsername)}* 님 댓글 「${esc(truncate(String(comment.parentText || '').replace(/\s+/g, ' ').trim(), 30))}」 아래 '답글 보기'를 펼쳐야 보입니다`
       : '↳ *답글(대댓글)* — 원댓글 아래 \'답글 보기\'를 펼쳐야 보입니다')
     : '';
-  const baseAssignee = assigneeForTarget(target, assignees);
+  const group = productGroup(target.productName);
+  const category = String(target.channelCategory || '').trim().toLowerCase();
+  const fixed = fixedCommentAssignee(group, category, assignees);
+  const baseAssignee = fixed || assigneeForTarget(target, assignees);
   const extras = (Array.isArray(target.extraAssignees) ? target.extraAssignees : []).filter(Boolean);
-  // 인지 광고(메타·틱톡·유튜브) 카드는 제작자(영상담당자)만 태그한다(부모 스레드 담당자는 별도 유지).
-  //   - 제작자가 매핑되면 그 사람만, 매핑 없으면 baseAssignee(awareness)로 폴백해 담당자 공란 방지.
-  // 그 외 채널은 기존대로 기본 담당자 + 추가 태그.
-  // 인지 광고 + 모든 바이럴(배너·영상) 개별 카드는 소재명의 영상 제작자만 태그한다.
-  //   - 제작자(extras)가 있으면 그 사람만, 없으면 baseAssignee로 폴백(담당자 공란 방지).
-  //   - 그 외 채널(협찬·위성·온드 등)은 기존대로 기본 담당자 + 추가 태그.
+  // 명시적으로 지정된 담당이 없을 때만 기존 제작자·추가 태그 규칙을 적용한다.
   // 2026-10-22: 'JD복이면 카테고리·제작자 무관 이재원 최우선' override(8/20 de319b2)를 없앴다
   // (쫀득바 위성 카드에 이재원이 태그되는 혼선). JD복은 이제 다른 쫀득바(jd) 상품과 같은 규칙을 따른다.
   // 인지광고의 고정 productName(JD)보다 실제 캠페인명이 우선한다. 캠페인명에 '파인트'가
@@ -284,26 +295,26 @@ export function buildAlertBlocks(target, comment, managedCategories = ['온드�
   // 파인트 상품의 인지광고·소유YouTube 카드는 주담당(baseAssignee)과 추가 담당을 함께 태그한다.
   // 부모 스레드는 assigneeForTarget의 주담당 1명만 사용한다(제과와 같은 규칙).
   const pCategory = String(target.channelCategory || '');
-  const isPintTeamCard = productGroup(target.productName) === 'p' && (/인지/.test(pCategory) || /소유/.test(pCategory));
+  const isPintTeamCard = group === 'p' && (/인지/.test(pCategory) || /소유/.test(pCategory));
   const pintTeamAssignees = isPintTeamCard
     ? [...new Set([baseAssignee, ...(assignees.p?.additional || [])].filter(Boolean))]
     : [];
   // 제과 카드는 카테고리 구분 없이 주담당(모현진)과 추가 담당(SLACK_ASSIGNEE_JG_ADDITIONAL)을 함께 태그한다.
   // 11-18 사용자: 장수영은 모든 태그에서 제외 → 추가 담당 변수 삭제(현재 모현진 단독).
   // 부모 스레드는 assigneeForTarget의 주담당(모현진) 1명만 사용한다.
-  const isJg = productGroup(target.productName) === 'jg';
+  const isJg = group === 'jg';
   const jgAssignees = isJg
     ? [...new Set([baseAssignee, ...(assignees.jg?.additional || [])].filter(Boolean))]
     : [];
-  // 크봉 카드는 카테고리 구분 없이 주담당(이재원)+추가 담당(SLACK_ASSIGNEE_BB_ADDITIONAL, 현재 없음)을 태그한다.
-  const isBb = productGroup(target.productName) === 'bb';
+  // 크봉의 전담 카테고리가 아닌 카드는 기존 추가 태그 설정을 적용한다.
+  const isBb = group === 'bb';
   const bbAssignees = isBb
     ? [...new Set([baseAssignee, ...(assignees.bb?.additional || [])].filter(Boolean))]
     : [];
   const isCreatorCard = isAdCommentSource(target) || isViral;
   // 협찬 크리에이터×상품 지정(예: 떵개의 바치케 협찬 → 김유진)이면 그 카드는 지정 담당자만 태그한다.
   const sponsorshipCreator = sponsorshipCreatorAssignee(target, assignees.sponsorshipCreators);
-  const assigneeIds = sponsorshipCreator
+  const assigneeIds = fixed ? [fixed] : sponsorshipCreator
     ? [sponsorshipCreator]
     : pintAwarenessAssignees.length
     ? pintAwarenessAssignees

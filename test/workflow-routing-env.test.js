@@ -147,6 +147,22 @@ test('제과 담당자 변수를 일반·광고 알림 런타임 모두에 전�
   }
 });
 
+test('쫀득바·크봉이·위성 담당자 변수는 기존 크봉 배너 담당자와 같은 env 블록에 전달된다', () => {
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  const keys = ['SLACK_ASSIGNEE_JD_AWARENESS', 'SLACK_ASSIGNEE_BB_AWARENESS',
+    'SLACK_ASSIGNEE_BB_VIRAL_VIDEO', 'SLACK_ASSIGNEE_SATELLITE_OVERRIDE'];
+  for (const name of readdirSync(dir).filter((file) => file.endsWith('.yml'))) {
+    const workflow = readFileSync(new URL(name, dir), 'utf8');
+    const lines = workflow.split(/\r?\n/);
+    for (const [i, line] of lines.entries()) {
+      const marker = line.match(/^( +)SLACK_ASSIGNEE_BB_VIRAL_BANNER:/);
+      if (!marker) continue;
+      const env = lines.slice(i + 1).slice(0, keys.length).join('\n');
+      for (const key of keys) assertAssigneeEnv(env, key, `${name}:${i + 1}: missing ${key}`);
+    }
+  }
+});
+
 test('소유 YouTube→인지광고 스레드 담당자 변수를 owner-channel 런타임에 전달한다', () => {
   // 소유 YouTube 제과 영상(맛피아 건물주)은 '인지 광고' 스레드로 라우팅되므로
   // owner-channel.yml이 jg·파인트 인지 담당자 변수를 넘겨야 other(황경원) 폴백을 막는다.

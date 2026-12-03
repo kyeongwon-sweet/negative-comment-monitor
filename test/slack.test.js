@@ -134,16 +134,13 @@ test('인지광고 라우팅: 파인트(P)는 p.awareness(손유곤), 그 외 �
   // p.awareness 미지정이면 기존대로 상품군 무관 awareness로 폴백
   assert.equal(assigneeForTarget({ channelCategory: '인지 광고', productName: 'P혼멜' }, { ...assignees, p: { sponsorship: 'U_P_SPON' } }), 'U_AWARENESS');
 });
-test('alert card(바이럴): 소재명 제작자(extraAssignees)만 태그, 없으면 base 폴백', () => {
+test('전담 규칙 없는 바이럴 카드: 소재명 제작자 태그, 없으면 base 폴백', () => {
   const comment = { id: 'c1', platform: 'instagram', text: '별로', risk: {} };
-  // 제작자 있으면 그 사람만(황경원/기타 base 제외)
-  const withCreator = buildAlertBlocks({ url: 'https://example.com', channelCategory: '바이럴 (영상)', productName: 'JD멜', extraAssignees: ['U_VIDEO'] }, comment, undefined, assignees);
+  const withCreator = buildAlertBlocks({ url: 'https://example.com', channelCategory: '바이럴 (영상)', productName: 'P혼', extraAssignees: ['U_VIDEO'] }, comment, undefined, assignees);
   assert.ok(withCreator.some((b) => b.text?.text === '*담당자*\n<@U_VIDEO>'));
-  // 제작자 매핑 없으면 base(쫀득바 바이럴 담당 김어진)로 폴백
-  const noCreator = buildAlertBlocks({ url: 'https://example.com', channelCategory: '바이럴 (영상)', productName: 'JD멜', extraAssignees: [] }, comment, undefined, assignees);
-  assert.ok(noCreator.some((b) => b.text?.text === '*담당자*\n<@U_JD_VIRAL>'));
-  // 배너도 동일
-  const banner = buildAlertBlocks({ url: 'https://example.com', channelCategory: '바이럴 (배너)', productName: 'JD멜', extraAssignees: ['U_VIDEO'] }, comment, undefined, assignees);
+  const noCreator = buildAlertBlocks({ url: 'https://example.com', channelCategory: '바이럴 (영상)', productName: 'P혼', extraAssignees: [] }, comment, undefined, assignees);
+  assert.ok(noCreator.some((b) => b.text?.text === '*담당자*\n<@U_P_VIDEO>'));
+  const banner = buildAlertBlocks({ url: 'https://example.com', channelCategory: '바이럴 (배너)', productName: 'P혼', extraAssignees: ['U_VIDEO'] }, comment, undefined, assignees);
   assert.ok(banner.some((b) => b.text?.text === '*담당자*\n<@U_VIDEO>'));
 });
 test('2026-10-22: JD복 최우선(이재원) 규칙 제거 — JD복도 다른 쫀득바 상품(JD멜)과 같은 담당을 태그한다', () => {
