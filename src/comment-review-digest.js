@@ -3,6 +3,8 @@ import { loadModerationExecutionWatchdogConfig } from './moderation-execution-wa
 import { isHiddenConfirmed, isUnresolvedModeration } from './moderation-state.js';
 import { commentDeepLink, productGroup, productLabel, sponsorshipCreatorAssignee } from './slack.js';
 import { ownerThreadRoute } from './youtube-owner-channel-run.js';
+import { checkCommentPresence, presenceConfig } from './comment-presence.js';
+import { estimateApifyUsd } from './cost.js';
 
 const CHANNEL = 'C0BHD9S69JA';
 const DAY_MS = 24 * 3600_000;
@@ -28,7 +30,7 @@ export async function loadDigestRows(config, now, fetchImpl = fetch) {
   const rows = new Map();
   for (let offset = 0; ; offset += 1000) {
     const url = new URL(`${config.supabaseUrl}/rest/v1/negative_comment_alerts`);
-    url.searchParams.set('select', 'id,platform,source,product_name,channel_category,channel_name,post_url,comment_id,alerted_at,hidden_confirmed,review_decision');
+    url.searchParams.set('select', 'id,platform,source,product_name,channel_category,channel_name,post_url,comment_id,alerted_at,hidden_confirmed,review_decision,slack_channel_id,slack_ts');
     url.searchParams.set('slack_channel_id', `eq.${CHANNEL}`);
     url.searchParams.set('hidden_confirmed', 'eq.false');
     url.searchParams.set('or', '(review_decision.is.null,review_decision.in.("",hide,hold,manual_hide_required,manual_required))');
@@ -101,12 +103,83 @@ export function buildDigestText(config, slot, rows, maxDetails = 25) {
   return lines.join('\n');
 }
 
-export async function runCommentReviewDigest({ config, now = Date.now(), dryRun = true, fetchImpl = fetch }) {
+// 이미 공개로 보이지 않는 댓글은 리마인드하지 않고 자동으로 처리 완료한다(12-03 사용자 요청).
+// DB는 [✅ 완료]와 같은 complete로 기록하되 처리자를 auto:comment_gone으로 남겨 사람 처리와 구분한다.
+// 카드는 지우지 않고 버튼만 걷어 '자동 처리' 표시를 남긴다(처리 이력 보존, 오판 시 확인 가능).
+export async function resolveGoneRows(config, gone, now, fetchImpl = fetch) {
+  const summary = { resolved: 0, cardsUpdated: 0, failed: 0 };
+  const kstTime = new Date(now + KST_MS).toISOString().slice(5, 16).replace('T', ' ');
+  for (const { row, reason } of gone) {
+    const url = new URL(`${config.supabaseUrl}/rest/v1/negative_comment_alerts`);
+    url.searchParams.set('id', `eq.${row.id}`);
+    const res = await fetchImpl(url, {
+      method: 'PATCH', signal: AbortSignal.timeout(15_000),
+      headers: dbHeaders(config, { 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+      body: JSON.stringify({ review_decision: 'complete', reviewed_by: 'auto:comment_gone', reviewed_at: new Date(now).toISOString() }),
+    }).catch(() => null);
+    if (!res?.ok) { summary.failed += 1; continue; }
+    summary.resolved += 1;
+    const channel = clean(row.slack_channel_id) || CHANNEL;
+    const ts = clean(row.slack_ts);
+    if (!ts) continue;
+    try {
+      const q = new URL('https://slack.com/api/conversations.replies');
+      q.searchParams.set('channel', channel); q.searchParams.set('ts', ts);
+      q.searchParams.set('oldest', ts); q.searchParams.set('latest', ts); q.searchParams.set('inclusive', 'true'); q.searchParams.set('limit', '2');
+      const found = await (await fetchImpl(q, { headers: { Authorization: `Bearer ${config.slackBotToken}` }, signal: AbortSignal.timeout(15_000) })).json();
+      const message = found.ok ? (found.messages || []).find((m) => m.ts === ts) : null;
+      if (!message) continue; // 카드가 이미 지워졌으면 DB 기록만으로 충분
+      const note = reason === 'post_has_no_public_comments' ? '게시물에 공개 댓글이 없음' : '게시물 댓글 목록에 없음';
+      const blocks = (message.blocks || []).filter((b) => b.type !== 'actions');
+      blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `*🗑️ 자동 처리 완료* · 댓글이 이미 지워졌거나 숨겨져 공개로 보이지 않습니다(${note}, ${kstTime} 확인)` }] });
+      const upd = await (await fetchImpl('https://slack.com/api/chat.update', {
+        method: 'POST', signal: AbortSignal.timeout(15_000),
+        headers: { Authorization: `Bearer ${config.slackBotToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel, ts, text: message.text || '자동 처리 완료', blocks }),
+      })).json();
+      if (upd.ok) summary.cardsUpdated += 1;
+    } catch { /* 카드 표시는 best-effort, DB 처리 완료가 정본 */ }
+  }
+  return summary;
+}
+
+// 리마인드 대상 중 공개로 남아 있는지 확인 가능한 것(인스타·틱톡 일반 댓글)을 확인해 사라진 건을 가른다.
+export async function splitByPresence(rows, presence, fetchImpl, runner) {
+  if (!presence || !rows.length) return { keep: rows, gone: [], usage: {}, checked: 0 };
+  const { verdicts, usage } = await checkCommentPresence(rows, presence, fetchImpl, runner);
+  const keep = []; const gone = [];
+  let checked = 0;
+  for (const row of rows) {
+    const v = verdicts.get(row.id);
+    if (v && v.state !== 'unknown') checked += 1;
+    if (v?.state === 'gone') gone.push({ row, reason: v.reason }); else keep.push(row);
+  }
+  return { keep, gone, usage, checked };
+}
+
+export async function runCommentReviewDigest({ config, now = Date.now(), dryRun = true, fetchImpl = fetch, presence = null, presenceRunner }) {
   const slot = reviewSlot(now);
   if (!slot && !dryRun) return { status: 'outside-slot' };
-  const rows = await loadDigestRows(config, now, fetchImpl);
-  if (dryRun) return { status: 'dry-run', count: rows.length, slot: slot?.time || null };
-  if (!rows.length) return { status: 'empty', count: 0, slot: slot.time };
+  const loaded = await loadDigestRows(config, now, fetchImpl);
+  const split = await splitByPresence(loaded, presence, fetchImpl, presenceRunner);
+  const presenceSummary = { checked: split.checked, gone: split.gone.length, apifyUsd: Number(estimateApifyUsd(split.usage).toFixed(4)) };
+  if (dryRun) {
+    const base = { status: 'dry-run', count: loaded.length, slot: slot?.time || null };
+    if (!presence) return base;
+    return { ...base, remind: split.keep.length, presence: presenceSummary,
+      gone: split.gone.map(({ row, reason }) => ({ id: row.id, platform: row.platform, post: row.post_url, reason })) };
+  }
+  if (split.gone.length) {
+    presenceSummary.resolve = await resolveGoneRows(config, split.gone, now, fetchImpl);
+    if (presenceSummary.apifyUsd > 0 && slot) {
+      await fetchImpl(`${config.supabaseUrl}/rest/v1/cost_usage_ledger?on_conflict=run_key`, {
+        method: 'POST', headers: dbHeaders(config, { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=minimal' }),
+        body: JSON.stringify({ run_key: `${slot.runKey}:presence`, kst_date: slot.day, apify_usd: presenceSummary.apifyUsd, anthropic_usd: 0 }),
+      }).catch(() => {});
+    }
+  }
+  const rows = split.keep;
+  if (!rows.length) return { status: 'empty', count: 0, slot: slot.time, presence: presenceSummary };
   const text = buildDigestText(config, slot, rows);
   const ledger = new URL(`${config.supabaseUrl}/rest/v1/cost_usage_ledger`);
   ledger.searchParams.set('on_conflict', 'run_key');
@@ -133,11 +206,14 @@ export async function runCommentReviewDigest({ config, now = Date.now(), dryRun 
     }
     throw new Error(`댓글관리 Slack 발송 실패 (${clean(payload.error).match(/^[a-z0-9_]+$/)?.[0] || res.status})`);
   }
-  return { status: 'sent', count: rows.length, slot: slot.time, ts: payload.ts };
+  return { status: 'sent', count: rows.length, slot: slot.time, ts: payload.ts, presence: presenceSummary };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  runCommentReviewDigest({ config: loadModerationExecutionWatchdogConfig(), dryRun: !process.argv.includes('--send') })
+  const send = process.argv.includes('--send');
+  // 발송 회차는 항상 존재 확인, 점검(dry-run)은 --check-presence일 때만(Apify 비용).
+  const presence = (send || process.argv.includes('--check-presence')) ? presenceConfig() : null;
+  runCommentReviewDigest({ config: loadModerationExecutionWatchdogConfig(), dryRun: !send, presence })
     .then((result) => console.log(JSON.stringify(result)))
     .catch((error) => { console.error(error.message); process.exitCode = 1; });
 }
