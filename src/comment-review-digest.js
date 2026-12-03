@@ -10,6 +10,7 @@ const CHANNEL = 'C0BHD9S69JA';
 const DAY_MS = 24 * 3600_000;
 const KST_MS = 9 * 3600_000;
 const SLOT_HOURS = new Set([9, 14, 18]);
+const SLACK_TS = /^\d{10,}\.\d{6}$/;
 
 export function reviewSlot(now) {
   const date = new Date(now + KST_MS);
@@ -62,13 +63,17 @@ function itemLink(row) {
 
 const STATUS = { hold: '보류', hide: '숨김 미확인', manual_hide_required: '수동 처리 필요', manual_required: '수동 처리 필요' };
 
+function targetFromRow(row) {
+  return {
+    productName: row.product_name, channelCategory: row.channel_category,
+    channelName: row.channel_name, source: row.source, platform: row.platform,
+  };
+}
+
 export function buildDigestText(config, slot, rows, maxDetails = 25) {
   const groups = new Map();
   for (const row of rows) {
-    const target = {
-      productName: row.product_name, channelCategory: row.channel_category,
-      channelName: row.channel_name, source: row.source, platform: row.platform,
-    };
+    const target = targetFromRow(row);
     const group = productGroup(target.productName);
     const route = ownerThreadRoute(target, config.slackAssignees);
     const assignee = (group !== 'jd' && group !== 'bb' && sponsorshipCreatorAssignee(target, config.slackAssignees.sponsorshipCreators))
@@ -101,6 +106,76 @@ export function buildDigestText(config, slot, rows, maxDetails = 25) {
     if (items.length > count) lines.push(`• 외 ${items.length - count}건 — 기존 알림 카드 확인`);
   }
   return lines.join('\n');
+}
+
+// 원래 알림 날짜×상품×카테고리로 기록된 부모만 사용한다. 전날 건은 전날 스레드에 남긴다.
+// ensureDailyThread(새 스레드 생성)나 최상위 채널 게시 폴백은 사용하지 않는다.
+export async function planDigestThreads(config, rows, fetchImpl = fetch) {
+  const byScope = new Map();
+  const threads = new Map();
+  let skippedNoThread = 0;
+  for (const row of rows) {
+    const stamp = Date.parse(row.alerted_at || '');
+    if (!Number.isFinite(stamp)) { skippedNoThread++; continue; }
+    const day = new Date(stamp + KST_MS).toISOString().slice(0, 10);
+    const { scopeKey } = ownerThreadRoute(targetFromRow(row), config.slackAssignees);
+    const key = `${day}|${scopeKey}`;
+    if (!byScope.has(key)) {
+      const url = new URL(`${config.supabaseUrl}/rest/v1/alert_threads`);
+      url.search = new URLSearchParams({ select: 'slack_ts', kst_date: `eq.${day}`,
+        channel_category: `eq.${scopeKey}`, slack_channel_id: `eq.${CHANNEL}`, limit: '1' });
+      const res = await fetchImpl(url, { headers: dbHeaders(config), signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) throw new Error(`댓글관리 기존 스레드 조회 실패 (${res.status})`);
+      const ts = clean((await res.json())?.[0]?.slack_ts);
+      byScope.set(key, SLACK_TS.test(ts) ? ts : '');
+    }
+    const ts = byScope.get(key);
+    if (!ts) { skippedNoThread++; continue; }
+    if (!threads.has(ts)) threads.set(ts, []);
+    threads.get(ts).push(row);
+  }
+  return { threads, skippedNoThread };
+}
+
+async function legacySlotClaimExists(config, runKey, fetchImpl) {
+  const url = new URL(`${config.supabaseUrl}/rest/v1/cost_usage_ledger`);
+  url.search = new URLSearchParams({ select: 'run_key', run_key: `eq.${runKey}`, limit: '1' });
+  const response = await fetchImpl(url, { headers: dbHeaders(config), signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new Error(`이전 댓글관리 회차 원장 조회 실패 (${response.status})`);
+  return (await response.json()).length > 0;
+}
+
+async function postDigestReply(config, slot, threadTs, rows, fetchImpl) {
+  if (!SLACK_TS.test(threadTs)) throw new Error('댓글관리 기존 스레드 ID가 필요합니다');
+  const text = buildDigestText(config, slot, rows);
+  const ledger = new URL(`${config.supabaseUrl}/rest/v1/cost_usage_ledger`);
+  ledger.searchParams.set('on_conflict', 'run_key');
+  const runKey = `${slot.runKey}:thread:${threadTs}`;
+  const claim = await fetchImpl(ledger, {
+    method: 'POST', signal: AbortSignal.timeout(15_000),
+    headers: dbHeaders(config, { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=representation' }),
+    body: JSON.stringify({ run_key: runKey, kst_date: slot.day, apify_usd: 0, anthropic_usd: 0 }),
+  });
+  if (!claim.ok) throw new Error(`댓글관리 스레드 회차 원장 실패 (${claim.status})`);
+  if (!(await claim.json()).length) return { status: 'already-sent' };
+  const res = await fetchImpl('https://slack.com/api/chat.postMessage', {
+    method: 'POST', signal: AbortSignal.timeout(15_000),
+    headers: { Authorization: `Bearer ${config.slackBotToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: CHANNEL, thread_ts: threadTs, reply_broadcast: false, text, unfurl_links: false, unfurl_media: false }),
+  });
+  const payload = await res.json();
+  if (!res.ok || !payload.ok || !payload.ts) {
+    // 성공 여부가 불명확한 응답은 선점을 유지해 같은 스레드에 두 번 올라가는 것을 막는다.
+    if (res.ok && payload.ok === false) {
+      ledger.search = '';
+      ledger.searchParams.set('run_key', `eq.${runKey}`);
+      const release = await fetchImpl(ledger, { method: 'DELETE', headers: dbHeaders(config), signal: AbortSignal.timeout(15_000) });
+      if (!release.ok) throw new Error(`Slack 발송 거부 후 스레드 원장 해제 실패 (${release.status})`);
+      if (['thread_not_found', 'message_not_found'].includes(payload.error)) return { status: 'no-existing-thread' };
+    }
+    throw new Error(`댓글관리 Slack 스레드 발송 실패 (${clean(payload.error).match(/^[a-z0-9_]+$/)?.[0] || res.status})`);
+  }
+  return { status: 'sent', threadTs, ts: payload.ts, count: rows.length };
 }
 
 // 이미 공개로 보이지 않는 댓글은 리마인드하지 않고 자동으로 처리 완료한다(12-03 사용자 요청).
@@ -164,7 +239,8 @@ export async function runCommentReviewDigest({ config, now = Date.now(), dryRun 
   const split = await splitByPresence(loaded, presence, fetchImpl, presenceRunner);
   const presenceSummary = { checked: split.checked, gone: split.gone.length, apifyUsd: Number(estimateApifyUsd(split.usage).toFixed(4)) };
   if (dryRun) {
-    const base = { status: 'dry-run', count: loaded.length, slot: slot?.time || null };
+    const { threads, skippedNoThread } = await planDigestThreads(config, split.keep, fetchImpl);
+    const base = { status: 'dry-run', count: loaded.length, slot: slot?.time || null, threads: threads.size, skippedNoThread };
     if (!presence) return base;
     return { ...base, remind: split.keep.length, presence: presenceSummary,
       gone: split.gone.map(({ row, reason }) => ({ id: row.id, platform: row.platform, post: row.post_url, reason })) };
@@ -181,33 +257,23 @@ export async function runCommentReviewDigest({ config, now = Date.now(), dryRun 
   }
   const rows = split.keep;
   if (!rows.length) return { status: 'empty', count: 0, slot: slot.time, presence: presenceSummary };
-  const text = buildDigestText(config, slot, rows);
-  const ledger = new URL(`${config.supabaseUrl}/rest/v1/cost_usage_ledger`);
-  ledger.searchParams.set('on_conflict', 'run_key');
-  const claim = await fetchImpl(ledger, {
-    method: 'POST', signal: AbortSignal.timeout(15_000),
-    headers: dbHeaders(config, { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=representation' }),
-    body: JSON.stringify({ run_key: slot.runKey, kst_date: slot.day, apify_usd: 0, anthropic_usd: 0 }),
-  });
-  if (!claim.ok) throw new Error(`댓글관리 회차 원장 실패 (${claim.status})`);
-  if (!(await claim.json()).length) return { status: 'already-sent', slot: slot.time };
-  const res = await fetchImpl('https://slack.com/api/chat.postMessage', {
-    method: 'POST', signal: AbortSignal.timeout(15_000),
-    headers: { Authorization: `Bearer ${config.slackBotToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channel: CHANNEL, text, unfurl_links: false, unfurl_media: false }),
-  });
-  const payload = await res.json();
-  if (!res.ok || !payload.ok || !payload.ts) {
-    // 성공 여부가 불명확한 응답은 선점을 유지해 같은 회차에 두 번 올라가는 것을 막는다.
-    if (res.status >= 200 && res.status < 300 && payload.ok === false) {
-      ledger.search = '';
-      ledger.searchParams.set('run_key', `eq.${slot.runKey}`);
-      const release = await fetchImpl(ledger, { method: 'DELETE', headers: dbHeaders(config), signal: AbortSignal.timeout(15_000) });
-      if (!release.ok) throw new Error(`Slack 발송 거부 후 회차 원장 해제 실패 (${release.status})`);
-    }
-    throw new Error(`댓글관리 Slack 발송 실패 (${clean(payload.error).match(/^[a-z0-9_]+$/)?.[0] || res.status})`);
+  // 전환 전에 이 회차를 채널에 이미 보냈다면 같은 회차를 스레드로 다시 보내지 않는다.
+  if (await legacySlotClaimExists(config, slot.runKey, fetchImpl)) return { status: 'already-sent', slot: slot.time };
+  const plan = await planDigestThreads(config, rows, fetchImpl);
+  let { skippedNoThread } = plan;
+  let dedupedThreads = 0;
+  const replies = [];
+  for (const [threadTs, items] of plan.threads) {
+    const result = await postDigestReply(config, slot, threadTs, items, fetchImpl);
+    if (result.status === 'sent') replies.push(result);
+    else if (result.status === 'already-sent') dedupedThreads++;
+    else skippedNoThread += items.length;
   }
-  return { status: 'sent', count: rows.length, slot: slot.time, ts: payload.ts, presence: presenceSummary };
+  return {
+    status: replies.length ? 'sent' : dedupedThreads ? 'already-sent' : 'no-existing-thread',
+    count: replies.reduce((total, reply) => total + reply.count, 0), slot: slot.time,
+    replies, skippedNoThread, dedupedThreads, presence: presenceSummary,
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

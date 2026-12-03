@@ -5,11 +5,14 @@ import { runCommentReviewDigest } from '../src/comment-review-digest.js';
 
 const IG = 'https://www.instagram.com/p/DgcmdPCGud_/';
 const igRow = { id: 13703, platform: 'instagram', source: null, post_url: `${IG}?utm_source=ig_web_copy_link`, comment_id: '18116077031238759',
-  product_name: 'BB', channel_category: '바이럴 (배너)', review_decision: null, hidden_confirmed: false, slack_channel_id: 'C0BHD9S69JA', slack_ts: '1796257545.192739' };
+  product_name: 'BB', channel_category: '바이럴 (배너)', review_decision: null, hidden_confirmed: false,
+  slack_channel_id: 'C0BHD9S69JA', slack_ts: '1796257545.192739', alerted_at: '2026-12-03T04:00:00Z' };
 const igEmptyRow = { ...igRow, id: 13702, post_url: 'https://www.instagram.com/p/DgaDe__GhcF/', comment_id: '18659362264008582', slack_ts: '1796257544.096429' };
 const ttRow = { id: 13708, platform: 'tiktok', post_url: 'https://www.tiktok.com/@issuebox_/photo/7669759063613295890', comment_id: '7714618759490929414',
-  product_name: 'JD멜', channel_category: '위성채널', review_decision: null, hidden_confirmed: false, slack_ts: '1796257552.340719' };
+  product_name: 'JD멜', channel_category: '위성채널', review_decision: null, hidden_confirmed: false,
+  slack_ts: '1796257552.340719', alerted_at: '2026-12-03T04:00:00Z' };
 const presence = { maxPostsPerPlatform: 40 };
+const parent = '1796270000.123456';
 
 const igComment = (id) => ({ postUrl: IG, id, text: 'x', ownerUsername: 'ufo__red' });
 
@@ -63,7 +66,8 @@ test('digest: gone comments are auto-completed only when explicitly requested (c
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push({ path: u.pathname, method: options.method || 'GET', query: u.search, body });
     if (u.pathname.endsWith('negative_comment_alerts')) return options.method === 'PATCH' ? new Response(null, { status: 204 }) : Response.json([igRow, igEmptyRow, ttRow]);
-    if (u.pathname.endsWith('cost_usage_ledger')) return Response.json(options.method === 'POST' ? [{}] : {});
+    if (u.pathname.endsWith('cost_usage_ledger')) return Response.json(options.method === 'POST' ? [{}] : []);
+    if (u.pathname.endsWith('alert_threads')) return Response.json([{ slack_ts: parent }]);
     if (u.pathname.endsWith('conversations.replies')) {
       const ts = u.searchParams.get('ts');
       return Response.json({ ok: true, messages: [{ ts, text: 'card', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'card' } }, { type: 'actions', elements: [] }] }] });
@@ -85,6 +89,7 @@ test('digest: gone comments are auto-completed only when explicitly requested (c
   assert.ok(updates.every((c) => !c.body.blocks.some((b) => b.type === 'actions') && /자동 처리 완료/.test(JSON.stringify(c.body.blocks))));
   assert.equal(calls.filter((c) => c.path.endsWith('chat.delete')).length, 0, '카드는 지우지 않는다');
   const post = calls.find((c) => c.path.endsWith('chat.postMessage'));
+  assert.equal(post.body.thread_ts, parent);
   assert.match(post.body.text, /\*1건\*/);
   assert.doesNotMatch(post.body.text, /18116077031238759|18659362264008582/);
 });
@@ -97,7 +102,8 @@ test('digest: reminder-only run skips gone comments without updating the DB rows
     const u = new URL(url);
     calls.push([u.pathname, options.method || 'GET']);
     if (u.pathname.endsWith('negative_comment_alerts')) return Response.json([igRow, ttRow]);
-    if (u.pathname.endsWith('cost_usage_ledger')) return Response.json([{}]);
+    if (u.pathname.endsWith('cost_usage_ledger')) return Response.json(options.method === 'POST' ? [{}] : []);
+    if (u.pathname.endsWith('alert_threads')) return Response.json([{ slack_ts: parent }]);
     return Response.json({ ok: true, ts: '9.9' });
   };
   const result = await runCommentReviewDigest({ config, now, dryRun: false, presence, fetchImpl,
@@ -110,6 +116,8 @@ test('digest: reminder-only run skips gone comments without updating the DB rows
   assert.equal(result.presence.resolve, undefined);
   assert.deepEqual(calls, [
     ['/rest/v1/negative_comment_alerts', 'GET'],
+    ['/rest/v1/cost_usage_ledger', 'GET'],
+    ['/rest/v1/alert_threads', 'GET'],
     ['/rest/v1/cost_usage_ledger', 'POST'],
     ['/api/chat.postMessage', 'POST'],
   ]);
