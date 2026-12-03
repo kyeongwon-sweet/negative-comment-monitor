@@ -157,7 +157,7 @@ export async function splitByPresence(rows, presence, fetchImpl, runner) {
   return { keep, gone, usage, checked };
 }
 
-export async function runCommentReviewDigest({ config, now = Date.now(), dryRun = true, fetchImpl = fetch, presence = null, presenceRunner }) {
+export async function runCommentReviewDigest({ config, now = Date.now(), dryRun = true, fetchImpl = fetch, presence = null, presenceRunner, resolveGone = false }) {
   const slot = reviewSlot(now);
   if (!slot && !dryRun) return { status: 'outside-slot' };
   const loaded = await loadDigestRows(config, now, fetchImpl);
@@ -169,7 +169,8 @@ export async function runCommentReviewDigest({ config, now = Date.now(), dryRun 
     return { ...base, remind: split.keep.length, presence: presenceSummary,
       gone: split.gone.map(({ row, reason }) => ({ id: row.id, platform: row.platform, post: row.post_url, reason })) };
   }
-  if (split.gone.length) {
+  // 정기 발송은 공개 여부만 읽어 알림 대상을 고른다. 자동완료는 별도 명시 실행에서만 허용한다.
+  if (resolveGone === true && split.gone.length) {
     presenceSummary.resolve = await resolveGoneRows(config, split.gone, now, fetchImpl);
     if (presenceSummary.apifyUsd > 0 && slot) {
       await fetchImpl(`${config.supabaseUrl}/rest/v1/cost_usage_ledger?on_conflict=run_key`, {
@@ -213,7 +214,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const send = process.argv.includes('--send');
   // 발송 회차는 항상 존재 확인, 점검(dry-run)은 --check-presence일 때만(Apify 비용).
   const presence = (send || process.argv.includes('--check-presence')) ? presenceConfig() : null;
-  runCommentReviewDigest({ config: loadModerationExecutionWatchdogConfig(), dryRun: !send, presence })
+  const resolveGone = send && process.argv.includes('--resolve-gone');
+  runCommentReviewDigest({ config: loadModerationExecutionWatchdogConfig(), dryRun: !send, presence, resolveGone })
     .then((result) => console.log(JSON.stringify(result)))
     .catch((error) => { console.error(error.message); process.exitCode = 1; });
 }

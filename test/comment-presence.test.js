@@ -54,7 +54,7 @@ test('no Apify token → presence check skipped, everything stays in the reminde
 });
 
 // 12-03 실사례: 크봉이 배너 댓글 2개가 이미 지워졌는데 리마인드가 나갔다.
-test('digest: gone comments are auto-completed (card kept, buttons removed) and not reminded', async () => {
+test('digest: gone comments are auto-completed only when explicitly requested (card kept, buttons removed)', async () => {
   const now = Date.parse('2026-12-03T09:00:30Z'); // 18:00 KST
   const config = { supabaseUrl: 'https://db.example', supabaseKey: 'k', slackBotToken: 't', slackAssignees: { other: 'UOTHER', satelliteOverride: 'USAT' } };
   const calls = [];
@@ -73,7 +73,7 @@ test('digest: gone comments are auto-completed (card kept, buttons removed) and 
   const runner = async (_c, platform) => (platform === 'instagram'
     ? [igComment('other'), { url: igEmptyRow.post_url, errorDescription: 'Empty or private data for provided input', error: 'no_items' }]
     : [{ videoWebUrl: ttRow.post_url, cid: '7714618759490929414', repliesToId: null }]);
-  const result = await runCommentReviewDigest({ config, now, dryRun: false, fetchImpl, presence, presenceRunner: runner });
+  const result = await runCommentReviewDigest({ config, now, dryRun: false, fetchImpl, presence, presenceRunner: runner, resolveGone: true });
   assert.equal(result.status, 'sent');
   assert.equal(result.count, 1, '틱톡 1건만 리마인드');
   assert.equal(result.presence.gone, 2);
@@ -89,18 +89,44 @@ test('digest: gone comments are auto-completed (card kept, buttons removed) and 
   assert.doesNotMatch(post.body.text, /18116077031238759|18659362264008582/);
 });
 
-test('digest: if every comment is gone, nothing is posted', async () => {
+test('digest: reminder-only run skips gone comments without updating the DB rows or existing cards', async () => {
   const now = Date.parse('2026-12-03T09:00:30Z');
   const config = { supabaseUrl: 'https://db.example', supabaseKey: 'k', slackBotToken: 't', slackAssignees: { other: 'UOTHER' } };
-  const posted = [];
+  const calls = [];
   const fetchImpl = async (url, options = {}) => {
     const u = new URL(url);
-    if (u.pathname.endsWith('chat.postMessage')) posted.push(1);
+    calls.push([u.pathname, options.method || 'GET']);
+    if (u.pathname.endsWith('negative_comment_alerts')) return Response.json([igRow, ttRow]);
+    if (u.pathname.endsWith('cost_usage_ledger')) return Response.json([{}]);
+    return Response.json({ ok: true, ts: '9.9' });
+  };
+  const result = await runCommentReviewDigest({ config, now, dryRun: false, presence, fetchImpl,
+    presenceRunner: async (_c, platform) => (platform === 'instagram'
+      ? [igComment('other')]
+      : [{ videoWebUrl: ttRow.post_url, cid: ttRow.comment_id, repliesToId: null }]) });
+  assert.equal(result.status, 'sent');
+  assert.equal(result.count, 1);
+  assert.equal(result.presence.gone, 1);
+  assert.equal(result.presence.resolve, undefined);
+  assert.deepEqual(calls, [
+    ['/rest/v1/negative_comment_alerts', 'GET'],
+    ['/rest/v1/cost_usage_ledger', 'POST'],
+    ['/api/chat.postMessage', 'POST'],
+  ]);
+});
+
+test('digest: when every comment is gone, reminder-only sends and writes nothing', async () => {
+  const now = Date.parse('2026-12-03T09:00:30Z');
+  const config = { supabaseUrl: 'https://db.example', supabaseKey: 'k', slackBotToken: 't', slackAssignees: { other: 'UOTHER' } };
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const u = new URL(url);
+    calls.push([u.pathname, options.method || 'GET']);
     if (u.pathname.endsWith('negative_comment_alerts')) return options.method === 'PATCH' ? new Response(null, { status: 204 }) : Response.json([igRow]);
     if (u.pathname.endsWith('conversations.replies')) return Response.json({ ok: false, error: 'thread_not_found' });
     return Response.json([{}]);
   };
   const result = await runCommentReviewDigest({ config, now, dryRun: false, fetchImpl, presence, presenceRunner: async () => [igComment('other')] });
   assert.equal(result.status, 'empty');
-  assert.equal(posted.length, 0);
+  assert.deepEqual(calls, [['/rest/v1/negative_comment_alerts', 'GET']]);
 });

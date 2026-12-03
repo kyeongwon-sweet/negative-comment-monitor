@@ -11,6 +11,10 @@ on:
         description: In a dry run, also check (via Apify) whether each comment is still public
         type: boolean
         default: false
+      resolve_gone:
+        description: Explicit manual opt-in to complete gone comments and update existing cards; leave off for reminders
+        type: boolean
+        default: false
 
 concurrency:
   group: comment-review-digest
@@ -28,7 +32,11 @@ jobs:
         with:
           node-version: 20
       - name: Send comment review digest
-        run: node src/comment-review-digest.js ${{ !inputs.dry_run && '--send' || '' }} ${{ inputs.check_presence && '--check-presence' || '' }}
+        run: >-
+          node src/comment-review-digest.js
+          ${{ !inputs.dry_run && '--send' || '' }}
+          ${{ inputs.check_presence && '--check-presence' || '' }}
+          ${{ !inputs.dry_run && inputs.resolve_gone && '--resolve-gone' || '' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
