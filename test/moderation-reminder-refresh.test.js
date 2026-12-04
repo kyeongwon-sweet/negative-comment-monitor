@@ -81,3 +81,9 @@ test('처리된 건이 없으면 슬랙을 건드리지 않는다', async () => 
   assert.deepEqual(summary, { tracked: 1, updated: 0, completed: 0, gone: 0 });
   assert.equal(calls.some((u) => u.includes('slack.com')), false);
 });
+
+test('12-04: Slack이 돌려준 :warning: 제목도 전부 처리되면 처리 완료로 바뀐다', () => {
+  const text = [':warning: *실제 숨김 미확인* · tiktok · 1건', '• <https://x|영상 열기> · <https://y|처리 카드>'].join('\n');
+  const done = rewriteReminderText(text, { rowIds: ['7'], omitted: 0 }, new Set(['7']));
+  assert.match(done.text, /^✅ \*처리 완료\* · tiktok · 1건/);
+});

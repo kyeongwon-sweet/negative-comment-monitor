@@ -350,7 +350,8 @@ export function rewriteReminderText(text, tracked, resolvedIds) {
   });
   const done = tracked.rowIds.length > 0 && tracked.rowIds.every((id) => resolvedIds.has(id));
   if (done) {
-    const head = (lines[0] || '').replace('⚠️ *실제 숨김 미확인*', '✅ *처리 완료*');
+    // Slack은 저장 시 ⚠️를 :warning:으로 바꿔 돌려준다(12-04: 다 처리됐는데 제목이 '실제 숨김 미확인'으로 남음).
+    const head = (lines[0] || '').replace(/(?:⚠️|:warning:) \*실제 숨김 미확인\*/, '✅ *처리 완료*');
     const tail = tracked.omitted > 0 ? [`나머지 ${tracked.omitted}건은 아직 처리 전이면 다음 리마인드에서 다시 알립니다.`] : [];
     return { text: [head, `이 리마인드에 있던 ${tracked.rowIds.length}건은 모두 처리됐습니다.`, ...tail].join('\n'), done: true };
   }
