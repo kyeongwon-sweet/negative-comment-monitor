@@ -1,8 +1,31 @@
 const API = 'https://api.apify.com/v2';
 
-async function apifyJson(url, options, fetchImpl) {
-  const response = await fetchImpl(url, options);
-  const text = await response.text();
+// 요청 1개당 상한. 없으면 Node fetch가 응답 없는 요청을 ~5분 붙잡고 있다가 'fetch failed'로 끝난다
+// (12-09 회차들이 시작 5~8분 뒤 실패). 짧게 끊고 재시도하는 편이 낫다.
+const REQUEST_TIMEOUT_MS = { start: 60_000, poll: 60_000, dataset: 180_000 };
+
+// 'fetch failed'만으로는 원인을 모른다 → 원인 코드(예: UND_ERR_HEADERS_TIMEOUT, ECONNRESET)를 붙인다.
+function describeFetchError(error) {
+  const code = error?.cause?.code || error?.cause?.name || (error?.name === 'TimeoutError' ? 'request_timeout' : '');
+  const message = String(error?.message || error);
+  if (!code || message.includes(code)) return error;
+  // DOMException(TimeoutError)의 message는 읽기 전용 → 새 오류로 감싸되 name·cause는 유지(재시도 판정용).
+  const wrapped = new Error(`${message} (${code})`, { cause: error?.cause || error });
+  wrapped.name = error?.name || 'Error';
+  return wrapped;
+}
+
+async function apifyJson(url, options, fetchImpl, timeoutMs = 0) {
+  const request = timeoutMs > 0 && typeof AbortSignal?.timeout === 'function'
+    ? { ...options, signal: AbortSignal.timeout(timeoutMs) } : options;
+  let response;
+  let text;
+  try {
+    response = await fetchImpl(url, request);
+    text = await response.text();
+  } catch (error) {
+    throw describeFetchError(error);
+  }
   if (!response.ok) throw new Error(`Apify HTTP ${response.status}: ${text.slice(0, 300)}`);
   return JSON.parse(text);
 }
@@ -16,13 +39,14 @@ function isTransientReadError(error) {
   const message = String(error?.message || '');
   if (/^Apify HTTP (408|429|5\d\d)\b/.test(message)) return true;
   if (/^Apify HTTP /.test(message)) return false; // 4xx(토큰·권한·없는 run)는 재시도해도 같다
-  return error?.name === 'TypeError' || /fetch failed|network|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket|terminated/i.test(message);
+  return ['TypeError', 'TimeoutError', 'AbortError'].includes(error?.name)
+    || /fetch failed|network|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket|terminated|timeout/i.test(message);
 }
 
-async function apifyReadJson(url, fetchImpl, delays = READ_RETRY_DELAYS_MS) {
+async function apifyReadJson(url, fetchImpl, delays = READ_RETRY_DELAYS_MS, timeoutMs = REQUEST_TIMEOUT_MS.poll) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await apifyJson(url, {}, fetchImpl);
+      return await apifyJson(url, {}, fetchImpl, timeoutMs);
     } catch (error) {
       if (attempt >= delays.length || !isTransientReadError(error)) throw error;
       console.warn(`[apify] 읽기 요청 일시 실패 → ${delays[attempt] / 1000}s 후 재시도(${attempt + 1}/${delays.length}): ${error.message}`);
@@ -78,7 +102,7 @@ export async function runActor(config, platform, targets, fetchImpl = fetch, opt
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input),
-  }, fetchImpl);
+  }, fetchImpl, REQUEST_TIMEOUT_MS.start);
   const run = started.data;
   const deadline = Date.now() + config.runTimeoutMs;
   let status = run.status;
@@ -98,7 +122,7 @@ export async function runActor(config, platform, targets, fetchImpl = fetch, opt
   if (status !== 'SUCCEEDED') throw new Error(`Apify ${platform} run ended with ${status}`);
 
   const datasetId = run.defaultDatasetId;
-  const dataset = await apifyReadJson(`${API}/datasets/${datasetId}/items?clean=true&format=json&token=${encodeURIComponent(config.apifyApiToken)}`, fetchImpl, options.readRetryDelaysMs);
+  const dataset = await apifyReadJson(`${API}/datasets/${datasetId}/items?clean=true&format=json&token=${encodeURIComponent(config.apifyApiToken)}`, fetchImpl, options.readRetryDelaysMs, REQUEST_TIMEOUT_MS.dataset);
   return Array.isArray(dataset) ? dataset : [];
 }
 

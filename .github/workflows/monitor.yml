@@ -520,6 +520,17 @@ jobs:
           SLACK_ASSIGNEE_PBACHI_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_PBACHI_OVERRIDE }}
           SLACK_ASSIGNEE_P_OWNED_YOUTUBE: ${{ vars.SLACK_ASSIGNEE_P_OWNED_YOUTUBE }}
           SLACK_ASSIGNEE_JD_PRIMARY: ${{ vars.SLACK_ASSIGNEE_JD_PRIMARY }}
+      - name: Mark healed failure alerts as recovered
+        # 일시 장애가 다음 회차에 저절로 풀리면, 남아 있던 '실행 실패' 알림에 '자동 회복'을 표시한다(삭제는 안 함).
+        # 플랫폼 수집 상태가 실제로 정상(연속 실패 0 + 알림 이후 성공)일 때만 고친다.
+        if: ${{ success() }}
+        continue-on-error: true
+        run: node src/notify-failure.js --recovered
+        env:
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       - name: Notify Slack on failure
         # verify_anthropic=true is an operator diagnostic. A failed credit/key probe is
         # already visible in Actions and must not masquerade as a collection outage.

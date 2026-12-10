@@ -146,3 +146,35 @@ test('runActor does not retry permanent read errors and gives up after the retry
   await assert.rejects(() => runActor(config, 'instagram', targets, down.fetchImpl, { readRetryDelaysMs: [0, 0, 0] }), /fetch failed/);
   assert.equal(down.polls(), 4, '처음 1번 + 재시도 3번');
 });
+
+test('every Apify request carries a timeout, and a hung/timeout read is retried with its cause code logged', async () => {
+  const seen = [];
+  let polls = 0;
+  const fetchImpl = async (url, options = {}) => {
+    const u = String(url);
+    seen.push({ u, hasSignal: Boolean(options.signal) });
+    if (u.includes('/acts/')) return { ok: true, text: async () => JSON.stringify({ data: { id: 'run-1', status: 'RUNNING', defaultDatasetId: 'ds-1' } }) };
+    if (u.includes('/actor-runs/run-1')) {
+      polls += 1;
+      if (polls === 1) throw new TypeError('fetch failed', { cause: Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' }) });
+      if (polls === 2) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      return { ok: true, text: async () => JSON.stringify({ data: { status: 'SUCCEEDED' } }) };
+    }
+    if (u.includes('/datasets/ds-1/items')) return { ok: true, text: async () => '[]' };
+    throw new Error(`unexpected ${u}`);
+  };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (line) => warnings.push(String(line));
+  try {
+    await runActor({ actors: { instagram: { id: 'actor', input: {} } }, apifyApiToken: 'secret', runTimeoutMs: 60_000, pollIntervalMs: 0 },
+      'instagram', targets, fetchImpl, { readRetryDelaysMs: [0, 0, 0] });
+  } finally {
+    console.warn = original;
+  }
+  assert.ok(seen.every((request) => request.hasSignal), '시작·상태·결과 요청 모두 시간 상한');
+  assert.equal(polls, 3);
+  assert.match(warnings[0], /UND_ERR_HEADERS_TIMEOUT/);
+  assert.match(warnings[1], /request_timeout/);
+  assert.doesNotMatch(warnings.join('\n'), /secret/, '토큰은 로그에 남기지 않는다');
+});
