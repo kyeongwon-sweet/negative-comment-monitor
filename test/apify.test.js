@@ -92,3 +92,57 @@ test('Instagram regular scan keeps includeNestedComments false (replies come fro
   const deep = buildActorInput('instagram', {}, targets, { deepScan: true, commentLimit: 100 });
   assert.equal(deep.includeNestedComments, true);
 });
+
+// 12-09: 인스타 수집이 상태 확인 요청 1번이 끊겨('fetch failed') 3회 연속 통째로 실패했다.
+test('runActor retries a dropped status poll / dataset read instead of throwing away the paid run', async () => {
+  let polls = 0;
+  let datasetReads = 0;
+  const posts = [];
+  const fetchImpl = async (url, options = {}) => {
+    const u = String(url);
+    if (u.includes('/acts/')) {
+      posts.push(u);
+      return { ok: true, text: async () => JSON.stringify({ data: { id: 'run-1', status: 'RUNNING', defaultDatasetId: 'ds-1' } }) };
+    }
+    if (u.includes('/actor-runs/run-1')) {
+      polls += 1;
+      if (polls === 1) throw new TypeError('fetch failed');
+      if (polls === 2) return { ok: false, status: 502, text: async () => 'bad gateway' };
+      return { ok: true, text: async () => JSON.stringify({ data: { status: 'SUCCEEDED' } }) };
+    }
+    if (u.includes('/datasets/ds-1/items')) {
+      datasetReads += 1;
+      if (datasetReads === 1) throw new TypeError('fetch failed');
+      return { ok: true, text: async () => JSON.stringify([{ id: 'c1' }]) };
+    }
+    throw new Error(`unexpected request ${u} ${options.method || 'GET'}`);
+  };
+  const items = await runActor({
+    actors: { instagram: { id: 'actor', input: {} } }, apifyApiToken: 'secret',
+    runTimeoutMs: 60_000, pollIntervalMs: 0,
+  }, 'instagram', targets, fetchImpl, { readRetryDelaysMs: [0, 0, 0] });
+  assert.deepEqual(items, [{ id: 'c1' }]);
+  assert.equal(posts.length, 1, 'actor는 한 번만 시작(중복 과금 금지)');
+  assert.equal(polls, 3);
+  assert.equal(datasetReads, 2);
+});
+
+test('runActor does not retry permanent read errors and gives up after the retry budget', async () => {
+  const make = (pollResponse) => {
+    let polls = 0;
+    const fetchImpl = async (url) => {
+      const u = String(url);
+      if (u.includes('/acts/')) return { ok: true, text: async () => JSON.stringify({ data: { id: 'run-1', status: 'RUNNING', defaultDatasetId: 'ds-1' } }) };
+      if (u.includes('/actor-runs/run-1')) { polls += 1; return pollResponse(); }
+      throw new Error(`unexpected request ${u}`);
+    };
+    return { fetchImpl, polls: () => polls };
+  };
+  const config = { actors: { instagram: { id: 'actor', input: {} } }, apifyApiToken: 'secret', runTimeoutMs: 60_000, pollIntervalMs: 0 };
+  const auth = make(() => ({ ok: false, status: 401, text: async () => 'unauthorized' }));
+  await assert.rejects(() => runActor(config, 'instagram', targets, auth.fetchImpl, { readRetryDelaysMs: [0, 0, 0] }), /HTTP 401/);
+  assert.equal(auth.polls(), 1, '401은 재시도 안 함');
+  const down = make(() => { throw new TypeError('fetch failed'); });
+  await assert.rejects(() => runActor(config, 'instagram', targets, down.fetchImpl, { readRetryDelaysMs: [0, 0, 0] }), /fetch failed/);
+  assert.equal(down.polls(), 4, '처음 1번 + 재시도 3번');
+});

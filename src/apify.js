@@ -7,6 +7,30 @@ async function apifyJson(url, options, fetchImpl) {
   return JSON.parse(text);
 }
 
+// 12-09: 인스타 실행이 3회 연속 'fetch failed'로 통째로 실패했다(각 회차 ~8분 폴링 중 요청 1번이 끊김).
+// 이미 돈 내고 돌고 있는 actor 결과를 버리지 않도록, 상태 확인·결과 받기(읽기 전용 GET)만 짧게 재시도한다.
+// actor 시작(POST)은 재시도하지 않는다 — 중복 실행·중복 과금 방지.
+const READ_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
+
+function isTransientReadError(error) {
+  const message = String(error?.message || '');
+  if (/^Apify HTTP (408|429|5\d\d)\b/.test(message)) return true;
+  if (/^Apify HTTP /.test(message)) return false; // 4xx(토큰·권한·없는 run)는 재시도해도 같다
+  return error?.name === 'TypeError' || /fetch failed|network|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket|terminated/i.test(message);
+}
+
+async function apifyReadJson(url, fetchImpl, delays = READ_RETRY_DELAYS_MS) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await apifyJson(url, {}, fetchImpl);
+    } catch (error) {
+      if (attempt >= delays.length || !isTransientReadError(error)) throw error;
+      console.warn(`[apify] 읽기 요청 일시 실패 → ${delays[attempt] / 1000}s 후 재시도(${attempt + 1}/${delays.length}): ${error.message}`);
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+}
+
 function actorUrl(actorId, token) {
   return `${API}/acts/${encodeURIComponent(actorId)}/runs?token=${encodeURIComponent(token)}`;
 }
@@ -68,13 +92,13 @@ export async function runActor(config, platform, targets, fetchImpl = fetch, opt
       throw new Error(`Apify ${platform} run timed out`);
     }
     await new Promise((resolve) => setTimeout(resolve, config.pollIntervalMs));
-    const current = await apifyJson(`${API}/actor-runs/${run.id}?token=${encodeURIComponent(config.apifyApiToken)}`, {}, fetchImpl);
+    const current = await apifyReadJson(`${API}/actor-runs/${run.id}?token=${encodeURIComponent(config.apifyApiToken)}`, fetchImpl, options.readRetryDelaysMs);
     status = current.data.status;
   }
   if (status !== 'SUCCEEDED') throw new Error(`Apify ${platform} run ended with ${status}`);
 
   const datasetId = run.defaultDatasetId;
-  const dataset = await apifyJson(`${API}/datasets/${datasetId}/items?clean=true&format=json&token=${encodeURIComponent(config.apifyApiToken)}`, {}, fetchImpl);
+  const dataset = await apifyReadJson(`${API}/datasets/${datasetId}/items?clean=true&format=json&token=${encodeURIComponent(config.apifyApiToken)}`, fetchImpl, options.readRetryDelaysMs);
   return Array.isArray(dataset) ? dataset : [];
 }
 
