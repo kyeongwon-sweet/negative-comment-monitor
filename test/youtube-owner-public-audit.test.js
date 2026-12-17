@@ -206,3 +206,17 @@ test('재감사: 승인 봇 원장 조회가 실패하면 카드는 막지 않�
   assert.equal(calls.rows[0].review_decision, 'hold');
   assert.ok(summary.errors.some((e) => e.includes('승인 봇 공개 여부 확인 실패')));
 });
+
+// 12-17: 예산 보류를 '예상된 보류'로 바꾸면서, 보류가 하루 넘게 이어지는 판정 밀림은 따로 센다(조용한 누락 방지).
+test('public audit workflow tracks a judging backlog when budget deferrals keep repeating', async () => {
+  const { readFileSync } = await import('node:fs');
+  const workflow = readFileSync(new URL('../.github/workflows/youtube-owner-public-audit.yml', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../src/youtube-owner-public-audit.js', import.meta.url), 'utf8');
+  assert.match(source, /budget_deferred=\$\{Number\(summary\.budgetDeferred \|\| 0\)\}/);
+  const step = workflow.split('- name: Record judging backlog (budget deferrals)')[1]?.split('- name: ')[0] || '';
+  assert.ok(step, 'backlog step exists');
+  assert.match(step, /steps\.audit\.outputs\.budget_deferred == '0' && 'success' \|\| 'failure'/);
+  assert.match(step, /AUXILIARY_HEALTH_KEY: youtube_owner_public_audit_backlog/);
+  assert.match(step, /AUXILIARY_FAILURE_THRESHOLD: '4'/);
+  assert.match(step, /run: node src\/record-auxiliary-outcome\.js/);
+});

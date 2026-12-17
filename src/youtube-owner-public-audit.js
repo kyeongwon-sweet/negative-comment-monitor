@@ -9,6 +9,7 @@
 // 공개 레포라 로그에는 개수·영상ID·댓글ID만 남긴다.
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appendFileSync } from 'node:fs';
 import {
   inferOwnerVideoProduct, loadYouTubeOwnerChannelConfig, ownerChannelTarget, YOUTUBE_OWNER_VIDEO_PRODUCT_OVERRIDES,
 } from './youtube-owner-channel.js';
@@ -425,6 +426,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     .then(() => runPublicAudit(loadPublicAuditConfig()))
     .then((summary) => {
       console.log(JSON.stringify(summary, null, 2));
+      // 12-17: 예산 보류는 이제 '예상된 보류'라 degraded로 안 센다. 대신 보류가 여러 회차 계속되면(판정 대기 밀림)
+      // 워크플로 다음 단계가 따로 센다 — 의심 댓글이 조용히 계속 공개로 남지 않게.(공개 레포: 숫자만)
+      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `budget_deferred=${Number(summary.budgetDeferred || 0)}\n`);
       if (summary.errors.length) process.exitCode = 2;
     })
     .catch((error) => {
