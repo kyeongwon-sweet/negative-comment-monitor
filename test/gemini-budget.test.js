@@ -69,6 +69,7 @@ test('안전예산 도달 시 Gemini API를 호출하지 않고 회차 내 나�
   assert.equal(geminiCalls, 0);
   assert.equal(stats.lastFailureCode, 'daily_budget');
   assert.equal(stats.providerCircuit.gemini, true);
+  assert.equal(stats.budgetFailures, stats.failedAttempts, '예산 거절은 budgetFailures로도 센다(예상된 보류 판정용)');
   assert.equal(stats.geminiBudget.reason, 'bulk');
 });
 

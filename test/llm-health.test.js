@@ -253,3 +253,16 @@ test('2026-10-28: 승격 모델 미설정 경로는 실패로 세지 않고, 소
   }
   assert.equal(db.messages.length, 0);
 });
+
+// 12-16·12-17: 공개 재감사가 예산 거절만 3~6회(승격 묶음·병렬 청크) 나서 degraded 오알림이 연속 2회 나갔다.
+test('예산 거절만 여러 번이면 예상된 보류, 다른 실패가 하나라도 섞이면 실제 장애', () => {
+  const budgetOnly = { failedAttempts: 3, transientFailures: 3, budgetFailures: 3, persistentFailures: 0, lastFailureCode: 'daily_budget', llmDeferredComments: 154 };
+  assert.equal(isExpectedBudgetDeferral(budgetOnly, 154), true);
+  const summary = { deferred: 154, errors: [] };
+  assert.equal(recordDeferredClassification(summary, budgetOnly).expectedBudget, true);
+  assert.deepEqual(summary.errors, []);
+  // 5xx 1회 + 예산 2회(마지막 코드는 예산) → 실제 장애로 드러낸다.
+  const mixed = { ...budgetOnly, budgetFailures: 2 };
+  assert.equal(isExpectedBudgetDeferral(mixed, 154), false);
+  assert.equal(isExpectedBudgetDeferral({ ...budgetOnly, persistentFailures: 1 }, 154), false);
+});

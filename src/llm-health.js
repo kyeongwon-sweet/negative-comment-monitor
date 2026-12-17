@@ -12,7 +12,10 @@ function safeScope(value) {
 export function isExpectedBudgetDeferral(stats = {}, deferredComments = 0) {
   const deferred = Math.max(0, Number(deferredComments || 0));
   if (!deferred || String(stats.lastFailureCode || '') !== 'daily_budget') return false;
-  if (Number(stats.failedAttempts || 0) !== 1) return false;
+  const failed = Number(stats.failedAttempts || 0);
+  // budgetFailures가 없는 옛 통계는 예전 규칙(실패 정확히 1회)을 따른다.
+  const budgetFailures = stats.budgetFailures == null ? (failed === 1 ? 1 : 0) : Number(stats.budgetFailures || 0);
+  if (failed < 1 || budgetFailures !== failed) return false; // 예산 거절 외 실패가 하나라도 섞이면 실제 장애
   if (Number(stats.persistentFailures || 0) > 0) return false;
   const recordedDeferred = Number(stats.llmDeferredComments || 0);
   return recordedDeferred === deferred;
