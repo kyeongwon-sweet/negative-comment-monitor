@@ -71,3 +71,11 @@ test('hasAdRunToday: 원장 행 있으면 true, 조회 실패·미설정은 fals
   assert.equal(await hasAdRunToday(cfg, 'k', async () => ({ ok: false })), false);        // 조회 실패 = fail-open false
   assert.equal(await hasAdRunToday({}, 'k', async () => { throw new Error('down'); }), false); // supabase 미설정
 });
+
+test('인지 광고: 딸연 광고명은 JD딸연으로 남기고, 파인트·다른 기본 상품은 건드리지 않는다', () => {
+  assert.equal(awarenessProductName('JD', '', '[26.12]F_V_JD딸연_main'), 'JD딸연');
+  assert.equal(awarenessProductName('JD', '딸기 연유 캠페인', ''), 'JD딸연');
+  assert.equal(awarenessProductName('JD', '파인트 딸연', ''), 'P');
+  assert.equal(awarenessProductName('P', '', '딸연'), 'P');
+  assert.equal(awarenessProductName('JD', '', '크봉 딸연'), 'BB');
+});

@@ -8,8 +8,7 @@ import {
   ownerCommentEvidence,
   prioritizeOwnerVideoPlans,
   shouldScanOwnerVideo,
-  YOUTUBE_BRAND_HOSTILITY_CHANNEL_IDS,
-} from '../src/youtube-owner-channel.js';
+  YOUTUBE_BRAND_HOSTILITY_CHANNEL_IDS, setOwnerVideoAdProducts, loadOwnerVideoAdProducts, saveOwnerVideoAdProducts } from '../src/youtube-owner-channel.js';
 import { productGroup } from '../src/slack.js';
 import { readFileSync } from 'node:fs';
 
@@ -528,4 +527,28 @@ test('5q7z3FExo_Q 재발방지: 워크플로의 OWNED_BRAND_ESCALATION_MODEL이 
 test('10-30 오배정 재발방지: 광고 소재명 제목의 "제과"·"새우깡"은 제과로 추론(JD 폴백 금지)', () => {
   assert.equal(inferOwnerVideoProduct({ id: 'x', snippet: { title: '[26.10]F_V_BT틱_인지_CU1위_숏츠형_전화통화형.새우깡제친_var2.릴스_점주이모VS조카_요즘CU.X__이선민_261029_제과_김하영' } }), '제과');
   assert.equal(inferOwnerVideoProduct({ id: 'y', snippet: { title: '멜론 좋아하면 무조건 좋아할 아이스크림' } }), 'JD');
+});
+
+// 12-18: 광고 소재로 쓴 소유 영상(제목에 상품 없음)은 재감사가 저장한 광고 상품을 제목보다 먼저 쓴다.
+test('소유 영상 상품: 지정 > 광고 소재 상품 > 제목, 크봉 제목은 항상 크봉', async () => {
+  try {
+    setOwnerVideoAdProducts({ SKSALkrvPFY: 'BB', m08ivgAEkYY: 'JD' });
+    assert.equal(inferOwnerVideoProduct({ id: 'SKSALkrvPFY', snippet: { title: '안성재도 인정한 철가방 요리사' } }), 'BB');
+    assert.equal(inferOwnerVideoProduct({ id: 'm08ivgAEkYY', snippet: { title: '' } }), '제과', '영상 지정이 먼저');
+    assert.equal(inferOwnerVideoProduct({ id: 'other', snippet: { title: '딸기연유 쫀득바 먹방' } }), 'JD딸연');
+    setOwnerVideoAdProducts({});
+    assert.equal(inferOwnerVideoProduct({ id: 'SKSALkrvPFY', snippet: { title: '안성재도 인정한 철가방 요리사' } }), 'JD', '목록 없으면 예전대로 제목');
+    const config = { supabaseUrl: 'https://db.test', supabaseKey: 'k' };
+    const ok = async () => ({ ok: true, json: async () => [{ targets: { v1: 'P' } }] });
+    assert.equal(await loadOwnerVideoAdProducts(config, ok), 1);
+    assert.equal(inferOwnerVideoProduct({ id: 'v1', snippet: { title: '' } }), 'P');
+    assert.equal(await loadOwnerVideoAdProducts(config, async () => { throw new Error('down'); }), -1, '실패해도 던지지 않는다');
+    assert.equal(inferOwnerVideoProduct({ id: 'v1', snippet: { title: '' } }), 'JD', '실패 시 목록 비움 → 제목');
+    let calls = 0;
+    assert.equal(await saveOwnerVideoAdProducts(config, {}, async () => { calls += 1; return { ok: true }; }), 0);
+    assert.equal(calls, 0, '빈 목록으로 좋은 목록을 덮지 않는다');
+    let body;
+    assert.equal(await saveOwnerVideoAdProducts(config, { v1: 'BB' }, async (u, init) => { body = JSON.parse(init.body); return { ok: true }; }), 1);
+    assert.deepEqual([body[0].id, body[0].targets], [2, { v1: 'BB' }], 'GAS 캐시(id=1)가 아닌 id=2 행');
+  } finally { setOwnerVideoAdProducts({}); }
 });

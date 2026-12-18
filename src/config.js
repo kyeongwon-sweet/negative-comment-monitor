@@ -65,7 +65,7 @@ export function loadSlackAssignees(env = process.env, now = Date.now()) {
     viralVideoOwned: String(env.SLACK_ASSIGNEE_VIRAL_VIDEO_OWNED || '').trim(),
     other: String(env.SLACK_ASSIGNEE_OTHER || '').trim(),
     owned: String(env.SLACK_ASSIGNEE_OWNED || '').trim(),
-    pbachi: overrideAssignee(env, 'SLACK_ASSIGNEE_PBACHI', now), // 바치케(P바치) 전담(이재원). _OVERRIDE로 기한부 대체
+    pbachi: overrideAssignee(env, 'SLACK_ASSIGNEE_PBACHI', now), // 바치케(P바치) 전담(12-18~ 권예원, 이전 이재원). _OVERRIDE로 기한부 대체
     // 바치케 협찬 (파워채널/먹스타)·(인플루언서=먹방러) 담당(2026-10-15 먹스타, 2026-11-05 인플루언서 추가: 김보나).
     // 떵개 카드는 sponsorshipCreators가 따로(김유진). 비면 바치케 전담으로.
     pbachiMukstar: String(env.SLACK_ASSIGNEE_PBACHI_MUKSTAR || '').trim(),
@@ -101,7 +101,7 @@ export function loadSlackAssignees(env = process.env, now = Date.now()) {
       additional: String(env.SLACK_ASSIGNEE_JG_ADDITIONAL || '')
         .split(',').map((value) => value.trim()).filter(Boolean),
     },
-    // 크봉(판정=src/kbong.js): 지정 카테고리 외에는 대표 담당 이재원.
+    // 크봉(판정=src/kbong.js): 지정 카테고리 외에는 대표 담당(12-18~ 권예원, 이전 이재원).
     // additional은 전담 카테고리가 아닌 일반 카드에만 함께 태그한다.
     bb: {
       primary: String(env.SLACK_ASSIGNEE_BB_PRIMARY || '').trim(),

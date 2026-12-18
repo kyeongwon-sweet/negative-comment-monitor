@@ -146,7 +146,15 @@ export function sponsorshipCreatorAssignee(target, rules = []) {
 
 // 지정한 제품×카테고리는 스레드와 개별 카드에 같은 담당자 한 명을 사용한다.
 // 소유 YouTube는 기존 스레드 라우팅과 동일하게 인지 영상 담당자에게 배정한다.
-function fixedCommentAssignee(group, category, assignees) {
+// 12-18 사용자: "JD딸연 관련 소재는 모두 김바다님". 딸기연유 쫀득바(JD딸연)는 카테고리(인지·바이럴·협찬·위성·소유YT)
+// 무관 쫀득바 대표 담당(jd.primary=김바다)에게 간다. 인지 광고는 상품명이 'JD'로 접혀도 광고명·캠페인명에 남는다.
+const JD_DDALYEON_RE = /딸연|딸기\s*연유/i;
+export function isJdDdalyeon(target) {
+  return JD_DDALYEON_RE.test([target?.productName, target?.adTitle, target?.campaignName, target?.assetName].filter(Boolean).join(' '));
+}
+
+function fixedCommentAssignee(group, category, assignees, target) {
+  if (group === 'jd' && assignees.jd?.primary && isJdDdalyeon(target)) return assignees.jd.primary;
   if (category.includes('위성채널') && group !== 'p' && group !== 'jg' && assignees.satelliteOverride) {
     return assignees.satelliteOverride;
   }
@@ -168,7 +176,7 @@ function fixedCommentAssignee(group, category, assignees) {
 export function assigneeForTarget(target, assignees = {}) {
   const category = String(target?.channelCategory || '').trim().toLowerCase();
   const group = productGroup(target?.productName);
-  const fixed = fixedCommentAssignee(group, category, assignees);
+  const fixed = fixedCommentAssignee(group, category, assignees, target);
   if (fixed) return fixed;
   const isBanner = category.includes('바이럴') && category.includes('배너');
   const isVideo = category.includes('바이럴') && category.includes('영상');
@@ -180,7 +188,7 @@ export function assigneeForTarget(target, assignees = {}) {
   const isAwareness = category.includes('인지'); // 인지(메타) 광고 부정댓글 전용 담당자
   if (group === 'pbachi') {
     // 바치케(2026-11-05 사용자 지정): 협찬 (파워채널/먹스타)·(인플루언서=먹방러)=김보나, 바이럴(배너·영상)=박채현,
-    // 그 외(인지광고·협찬 매거진·온드·소유 YouTube 등)는 바치케 전담(이재원).
+    // 그 외(인지광고·협찬 매거진·온드·소유 YouTube 등)는 바치케 전담(12-18~ 권예원)
     // (떵개 바치케 협찬 '카드'의 김유진 태그는 buildAlertBlocks의 크리에이터 규칙이 처리한다 — 부모 스레드는 여기 규칙.)
     const isMukstarOrInfluencer = category.includes('먹스타') || category.includes('인플루언서');
     if (isSponsorship && isMukstarOrInfluencer && assignees.pbachiMukstar) return assignees.pbachiMukstar;
@@ -276,7 +284,7 @@ export function buildAlertBlocks(target, comment, managedCategories = ['온드�
     : '';
   const group = productGroup(target.productName);
   const category = String(target.channelCategory || '').trim().toLowerCase();
-  const fixed = fixedCommentAssignee(group, category, assignees);
+  const fixed = fixedCommentAssignee(group, category, assignees, target);
   const baseAssignee = fixed || assigneeForTarget(target, assignees);
   const extras = (Array.isArray(target.extraAssignees) ? target.extraAssignees : []).filter(Boolean);
   // 명시적으로 지정된 담당이 없을 때만 기존 제작자·추가 태그 규칙을 적용한다.

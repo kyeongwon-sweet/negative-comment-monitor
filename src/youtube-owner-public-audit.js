@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appendFileSync } from 'node:fs';
 import {
-  inferOwnerVideoProduct, loadYouTubeOwnerChannelConfig, ownerChannelTarget, YOUTUBE_OWNER_VIDEO_PRODUCT_OVERRIDES,
+  inferOwnerVideoProduct, loadYouTubeOwnerChannelConfig, ownerChannelTarget, saveOwnerVideoAdProducts, YOUTUBE_OWNER_VIDEO_PRODUCT_OVERRIDES,
 } from './youtube-owner-channel.js';
 import { DEFAULT_GOOGLE_ADS_API_BASE, DEFAULT_GOOGLE_ADS_API_VERSION } from './youtube-ads.js';
 import { loadYouTubeAdCreativeMap, productCodesFromText } from './august-product-restore.js';
@@ -301,6 +301,14 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   };
   const titles = await loadVideoTitles(config, fetchImpl);
   const adCreatives = await (options.loadAdCreatives || loadAdCreatives)(config, fetchImpl, summary);
+  // 15분 감시·보류 요약·과부하 카드도 같은 상품으로 담당을 고르도록 '영상→광고 상품'을 저장한다(12-18 크봉 오배정).
+  try {
+    const adProducts = {};
+    for (const [videoId, creative] of adCreatives) { const p = productFromAdCreative(creative); if (p) adProducts[videoId] = p; }
+    summary.adProductsSaved = await saveOwnerVideoAdProducts(config, adProducts, fetchImpl, now);
+  } catch (error) {
+    summary.errors.push(`광고 상품 목록 저장 실패: ${String(error.message || error).slice(0, 120)}`);
+  }
   const tokens = new Map((await loadYouTubeOwnerTokens(config, fetchImpl)).map((o) => [o.channelId, o]));
   const entries = [];
   for (const channel of config.youtubeOwnerChannels) {

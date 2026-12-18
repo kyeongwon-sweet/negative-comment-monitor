@@ -11,7 +11,7 @@
 // 공개 레포라 로그에는 개수·영상ID·댓글ID만 남긴다.
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { loadYouTubeOwnerChannelConfig, ownerChannelTarget } from './youtube-owner-channel.js';
+import { loadOwnerVideoAdProducts, loadYouTubeOwnerChannelConfig, ownerChannelTarget } from './youtube-owner-channel.js';
 import { loadYouTubeOwnerTokens } from './youtube-owner-moderation.js';
 import { refreshGoogleAccessToken } from './youtube-ads.js';
 import { ownerThreadRoute } from './youtube-owner-channel-run.js';
@@ -377,6 +377,7 @@ export function recentCommentsByVideo(threads, channelId, cutoff) {
 }
 
 export async function runOwnerFastScan(config, fetchImpl = fetch, now = Date.now(), classifier = undefined) {
+  await loadOwnerVideoAdProducts(config, fetchImpl); // 광고 소재 상품(재감사 저장) — 제목보다 먼저(12-18)
   const summary = {
     channels: 0, threadsRead: 0, recentComments: 0, alreadyAlerted: 0, classified: 0,
     flagged: 0, sentAlerts: 0, capped: 0, deferred: 0, quotaUnits: 0,

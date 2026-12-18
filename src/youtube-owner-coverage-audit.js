@@ -8,6 +8,7 @@ import {
   inferOwnerVideoProduct,
   loadYouTubeOwnerChannelConfig,
   YOUTUBE_BRAND_HOSTILITY_CHANNEL_IDS,
+  loadOwnerVideoAdProducts,
 } from './youtube-owner-channel.js';
 import { fetchYouTubeVideoComments } from './youtube-ads.js';
 import { loadYouTubeOwnerTokens, refreshAndVerifyOwner } from './youtube-owner-moderation.js';
@@ -185,6 +186,7 @@ export async function auditYouTubeOwnerDetection(
   fetchImpl = fetch,
   now = Date.now(),
 ) {
+  await loadOwnerVideoAdProducts(config, fetchImpl); // 광고 소재 상품(재감사 저장) — 제목보다 먼저(12-18)
   const configured = new Map(config.youtubeOwnerChannels.map((channel) => [channel.channelId, channel]));
   const storedOwners = (await loadYouTubeOwnerTokens(config, fetchImpl))
     .filter((owner) => configured.has(owner.channelId));

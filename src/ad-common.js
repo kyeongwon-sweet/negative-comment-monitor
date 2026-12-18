@@ -16,7 +16,10 @@ export function awarenessProductName(defaultProductName, campaignName = '', adTi
   if (/JD(?:복|그사)/i.test(`${fallback} ${identity}`)) return fallback;
   if (/블트하|제과|맛피아|감자스틱/i.test(identity)) return 'JG';
   // 파인트 캠페인은 '파인트' 대신 상품 코드 'P팝'만 적히기도 한다(10-30 사용자 확인). 'P바치'(바치케)는 별개.
-  return /파인트|(?:^|[^A-Za-z0-9가-힣])P팝/i.test(identity) ? 'P' : fallback;
+  if (/파인트|(?:^|[^A-Za-z0-9가-힣])P팝/i.test(identity)) return 'P';
+  // 딸기연유 쫀득바(JD딸연, 12-18 담당 김바다 지정) — 상품명을 'JD'로 접지 않고 남겨 담당 규칙이 알아보게 한다.
+  if (/jd/i.test(fallback) && /딸연|딸기\s*연유/i.test(identity)) return 'JD딸연';
+  return fallback;
 }
 
 // KST 아침 배치 창 판정. prefix = 'META_ADS' | 'TIKTOK_ADS' | 'YOUTUBE_ADS'.

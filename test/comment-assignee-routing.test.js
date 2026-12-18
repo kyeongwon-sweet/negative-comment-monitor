@@ -72,3 +72,16 @@ test('공통 위성 담당은 파인트·제과를 제외하고 적용되며 다
   assertRoute('JD멜', '온드미디어', 'U_BADA', ['U_BADA', 'U_CREATIVE']);
   assertRoute('P바치', '협찬 (인플루언서)', 'U_PBACHI', ['U_CREATOR']);
 });
+
+// 12-18 사용자: "JD딸연 관련 소재는 모두 김바다님" — 카테고리·위성 무관 쫀득바 대표 담당(jd.primary).
+test('JD딸연은 모든 카테고리에서 김바다(jd.primary) 한 명에게 간다', () => {
+  for (const category of ['인지 광고', '소유 YouTube', '바이럴 (배너)', '바이럴 (영상)', '협찬 (인플루언서)', '위성채널', '온드미디어']) {
+    assertRoute('JD딸연', category, 'U_BADA', ['U_BADA']);
+  }
+  // 인지 광고는 상품명이 'JD'로 접혀도 광고명에 딸연이 있으면 같다.
+  const ad = { productName: 'JD', channelCategory: '인지 광고', adTitle: '[26.12]F_V_JD딸연_main_261218_빙과_정요한', source: 'meta_ads' };
+  assert.equal(assigneeForTarget(ad, assignees), 'U_BADA');
+  // 다른 쫀득바는 그대로(인지=오형선), 크봉 단어가 있으면 크봉 규칙이 먼저.
+  assertRoute('JD멜', '인지 광고', 'U_HYEONGSEON', ['U_HYEONGSEON'], 'meta_ads');
+  assertRoute('BB바', '인지 광고', 'U_SEONGMI', ['U_SEONGMI'], 'meta_ads');
+});

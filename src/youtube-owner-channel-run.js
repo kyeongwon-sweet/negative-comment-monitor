@@ -14,6 +14,7 @@ import {
   collectYouTubeOwnerChannels,
   loadYouTubeOwnerChannelConfig,
   saveOwnerVideoStates,
+  loadOwnerVideoAdProducts,
 } from './youtube-owner-channel.js';
 import {
   isYouTubeCommentsDisabled,
@@ -112,6 +113,7 @@ export async function runYouTubeOwnerChannels(config = loadYouTubeOwnerChannelCo
   } catch (error) {
     console.error(`[youtube-owner-channel] quota check failed; fail-open: ${String(error.message || error).slice(0, 160)}`);
   }
+  await loadOwnerVideoAdProducts(config, fetchImpl); // 광고 소재 상품(재감사 저장) — 제목보다 먼저(12-18)
   const collected = await collectYouTubeOwnerChannels(config, fetchImpl, now);
   const summary = {
     ownerTokens: collected.ownerTokens,

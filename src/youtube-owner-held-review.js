@@ -12,7 +12,7 @@
 // 공개 레포라 로그에는 개수·채널ID만 남긴다. 댓글 본문은 슬랙(비공개)에만 쓴다.
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { loadYouTubeOwnerChannelConfig, inferOwnerVideoProduct, ownerChannelTarget } from './youtube-owner-channel.js';
+import { loadOwnerVideoAdProducts, loadYouTubeOwnerChannelConfig, inferOwnerVideoProduct, ownerChannelTarget } from './youtube-owner-channel.js';
 import { classifyTargetsBatched, isLlmDeferred } from './hybrid-classify.js';
 import { quotaBrakeEngaged } from './youtube-quota-meter.js';
 import { loadYouTubeOwnerTokens, refreshAndVerifyOwner } from './youtube-owner-moderation.js';
@@ -471,6 +471,7 @@ export async function claimHeldReviewSlot(config, now = Date.now(), fetchImpl = 
 export async function runHeldReview(config, fetchImpl = fetch, now = Date.now(), classifier = undefined) {
   const summary = { dryRun: config.heldReviewDryRun, model: config.heldReviewModel, channels: [], errors: [] };
   if (!config.heldReviewChannels.length) return { ...summary, note: 'HELD_REVIEW_CHANNELS 비어 있음(기능 꺼짐)' };
+  await loadOwnerVideoAdProducts(config, fetchImpl); // 광고 소재 상품(재감사 저장) — 제목보다 먼저(12-18)
   // quota 브레이크: 사용률이 높으면 이 회차는 건너뛴다(보류함 읽기 + 공개 50 unit/요청). 보류 댓글은 비공개로
   // 안전하게 기다렸다가 리셋 뒤 회차가 공개한다. 남은 quota는 부정 댓글 찾기·숨기기 몫.
   if (!config.heldReviewDryRun && config.heldReviewEveryMinutes > 0) {

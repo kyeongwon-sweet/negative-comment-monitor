@@ -283,6 +283,56 @@ export async function loadOwnerVideoRiskSignals(config, fetchImpl = fetch, now =
   return signals;
 }
 
+// 12-18: 소유채널 영상을 광고 소재로 쓰면 제목엔 상품이 없다(예 '안성재도 인정한 철가방 요리사'=크봉 광고).
+// 매일 재감사는 Google Ads 소재명으로 상품을 알지만(크봉 35·파인트 4 등), 15분 감시·보류 요약·과부하 카드는
+// 제목만 봐서 쫀득바(JD)로 새 담당이 틀렸다(크봉 인지영상이 윤성미 대신 오형선). → 재감사가 '영상→광고 상품'
+// 목록을 저장하고, 소유채널 실행은 시작할 때 읽어 이 함수가 제목보다 먼저 쓴다.
+// 저장 자리: gas_target_cache의 id=2 행(jsonb 한 칸, 새 테이블 없이). GAS 캐시는 id=1만 읽는다.
+export const OWNER_VIDEO_PRODUCT_CACHE_ID = 2;
+const ownerVideoAdProducts = new Map();
+
+export function setOwnerVideoAdProducts(entries) {
+  ownerVideoAdProducts.clear();
+  for (const [videoId, product] of Object.entries(entries || {})) {
+    const id = String(videoId || '').trim();
+    const code = String(product || '').trim();
+    if (id && code) ownerVideoAdProducts.set(id, code);
+  }
+  return ownerVideoAdProducts.size;
+}
+
+// 실패해도 실행은 계속(제목 추론 = 예전 동작). 반환: 읽은 영상 수(실패 시 -1).
+export async function loadOwnerVideoAdProducts(config, fetchImpl = fetch) {
+  try {
+    const response = await fetchImpl(
+      `${config.supabaseUrl}/rest/v1/gas_target_cache?id=eq.${OWNER_VIDEO_PRODUCT_CACHE_ID}&select=targets,fetched_at`,
+      { headers: { apikey: config.supabaseKey, Authorization: `Bearer ${config.supabaseKey}` } },
+    );
+    if (!response?.ok) throw new Error(`HTTP ${response?.status}`);
+    const rows = await response.json();
+    const targets = Array.isArray(rows) ? rows[0]?.targets : null;
+    if (!targets || typeof targets !== 'object' || Array.isArray(targets)) { setOwnerVideoAdProducts({}); return 0; }
+    return setOwnerVideoAdProducts(targets);
+  } catch (error) {
+    setOwnerVideoAdProducts({});
+    console.error(`[owner-video-products] 광고 상품 목록 읽기 실패 — 제목으로만 추정: ${String(error?.message || error).slice(0, 120)}`);
+    return -1;
+  }
+}
+
+export async function saveOwnerVideoAdProducts(config, entries, fetchImpl = fetch, now = Date.now()) {
+  const targets = Object.fromEntries(Object.entries(entries || {}).filter(([id, p]) => String(id).trim() && String(p || '').trim()));
+  const count = Object.keys(targets).length;
+  if (!count) return 0; // 조회 실패·빈 결과로 좋은 목록을 지우지 않는다.
+  const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/gas_target_cache?on_conflict=id`, {
+    method: 'POST',
+    headers: { apikey: config.supabaseKey, Authorization: `Bearer ${config.supabaseKey}`, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify([{ id: OWNER_VIDEO_PRODUCT_CACHE_ID, targets, count, fetched_at: new Date(now).toISOString() }]),
+  });
+  if (!response?.ok) throw new Error(`광고 상품 목록 저장 실패(HTTP ${response?.status})`);
+  return count;
+}
+
 export function inferOwnerVideoProduct(video, fallback = 'JD') {
   // 크봉 단어(크봉·봉봉·BB바/말/초)가 제목·설명에 있으면 무조건 크봉(11-25 사용자 지정) — 영상별 지정보다도 먼저.
   if (isKbongText(video?.snippet?.title, video?.snippet?.description)) return KBONG_PRODUCT_CODE;
@@ -291,6 +341,8 @@ export function inferOwnerVideoProduct(video, fallback = 'JD') {
   if (videoId && YOUTUBE_OWNER_VIDEO_PRODUCT_OVERRIDES[videoId]) {
     return YOUTUBE_OWNER_VIDEO_PRODUCT_OVERRIDES[videoId];
   }
+  // 광고 소재명으로 확정된 상품(재감사가 저장) — 제목 키워드보다 정확하다.
+  if (videoId && ownerVideoAdProducts.has(videoId)) return ownerVideoAdProducts.get(videoId);
   const text = `${video?.snippet?.title || ''} ${video?.snippet?.description || ''}`.toLowerCase();
   // 대표님 지정: 맛피아·감자스틱은 제과다. 영상별 override 2건 외에도 제목/설명에
   // 맛피아·감자스틱이 있으면 빙과(JD) 폴백으로 새지 않게 제과로 고정한다.
@@ -302,6 +354,8 @@ export function inferOwnerVideoProduct(video, fallback = 'JD') {
   if (/바치케|p바치/i.test(text)) return 'P바치';
   if (/파인트|p(?:혼|망|딸|애)/i.test(text)) return 'P';
   if (/듬뿍|db(?:혼|망|딸|애)/i.test(text)) return 'DB';
+  // 딸기연유 쫀득바(JD딸연) — 12-18 담당 김바다 지정. 쫀득바 일반 규칙보다 먼저.
+  if (/딸연|딸기\s*연유/i.test(text)) return 'JD딸연';
   if (/쫀득|멜론바|망고바|jd(?:멜|망|혼|복)/i.test(text)) return 'JD';
   return String(fallback || 'JD').trim() || 'JD';
 }
