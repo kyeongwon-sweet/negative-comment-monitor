@@ -8,7 +8,7 @@ const CH = 'UCxfjcCvRPOPzo6PeAttO4Dg';
 // Google Ads 조회 없이(광고 소재 없음) 제목 추론만 검증하는 기본 옵션.
 const NO_ADS = { loadAdCreatives: async () => new Map() };
 
-function world({ alerted = [], llm = 'ok', titleInState = true, fetchedTitle = '[26.10]새우깡제친_main_261029_제과_김하영', botApproved = [], ledgerFails = false } = {}) {
+function world({ alerted = [], llm = 'ok', titleInState = true, fetchedTitle = '[26.10]새우깡제친_main_261029_제과_김하영', botApproved = [], ledgerFails = false, hiddenIds = [] } = {}) {
   const calls = { cards: [], rows: [], hides: 0, videoLookups: 0 };
   const json = (body, ok = true, status = 200) => ({ ok, status, json: async () => body, text: async () => JSON.stringify(body) });
   const threads = [
@@ -28,6 +28,10 @@ function world({ alerted = [], llm = 'ok', titleInState = true, fetchedTitle = '
     if (u.includes('/channels') && u.includes('mine=true')) return json({ items: [{ id: CH }] });
     if (u.includes('/channels')) return json({ items: [{ snippet: { title: '먹짱언니_mukzzang unnie' } }] });
     if (u.includes('/commentThreads')) return json({ items: threads });
+    if (u.includes('negative_comment_alerts') && u.includes('hidden_confirmed=eq.true')) {
+      const ids = decodeURIComponent(u).match(/comment_id=in\.\((.*)\)/)?.[1].split(',').map((v) => v.replace(/"/g, '')) || [];
+      return json(ids.filter((id) => hiddenIds.includes(id)).map((comment_id) => ({ comment_id })));
+    }
     if (u.includes('negative_comment_alerts') && init.method === 'POST') { calls.rows.push(JSON.parse(init.body)); return json(null); }
     if (u.includes('negative_comment_alerts')) {
       const fps = decodeURIComponent(u).match(/in\.\((.*)\)/)?.[1].split(',').map((v) => v.replace(/"/g, '')) || [];
@@ -219,4 +223,15 @@ test('public audit workflow tracks a judging backlog when budget deferrals keep 
   assert.match(step, /AUXILIARY_HEALTH_KEY: youtube_owner_public_audit_backlog/);
   assert.match(step, /AUXILIARY_FAILURE_THRESHOLD: '4'/);
   assert.match(step, /run: node src\/record-auxiliary-outcome\.js/);
+});
+
+// 12-18: 먹는김에 옛 댓글 대량 공개. 봇이 숨겼던 댓글이 다시 공개되면 '이미 판정'으로 건너뛰지 말고 드러낸다.
+test('봇이 숨겼던 댓글이 공개 목록에 다시 나타나면 errors로 드러낸다(재숨김 불가 → 사람 삭제)', async () => {
+  const { fetchImpl, classifier } = world({ alerted: ['decided'], hiddenIds: ['decided'] });
+  const summary = await runPublicAudit(BASE, fetchImpl, Date.parse('2026-10-30T02:00:00Z'), classifier, NO_ADS);
+  assert.equal(summary.hiddenRepublished, 1);
+  assert.ok(summary.errors.some((e) => /봇이 숨겼던 댓글 1개가 다시 공개됨/.test(e)));
+  const clean = await runPublicAudit(BASE, world({ alerted: ['decided'] }).fetchImpl, Date.parse('2026-10-30T02:00:00Z'), classifier, NO_ADS);
+  assert.equal(clean.hiddenRepublished, 0);
+  assert.ok(!clean.errors.some((e) => /다시 공개됨/.test(e)));
 });

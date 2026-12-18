@@ -202,6 +202,24 @@ async function seenFingerprints(config, fingerprints, fetchImpl) {
 export const BOT_PUBLISHED_DECISION = 'manual_required';
 const HELD_REVIEW_LEDGER_PREFIX = 'held-review:';
 
+// 12-18: 먹는김에 옛 댓글 ~3,400개가 하루 새 공개로 바뀌었다(봇·AI 작업 아님, 원인 미상). 그중 봇이 이미 숨겼던
+// 댓글이 섞이면 재감사는 '이미 판정함'으로 건너뛰어 아무도 모른다 → 공개 목록에서 '숨김 확인된' 댓글을 직접 찾는다.
+// 공개로 돌아온 댓글은 API로 다시 숨겨지지 않으므로(위 주석) 사람이 스튜디오에서 지워야 한다 → 경고로 드러낸다.
+export async function loadHiddenConfirmedIds(config, ids, fetchImpl) {
+  const found = new Set();
+  const unique = [...new Set(ids.map(String).filter(Boolean))];
+  for (let i = 0; i < unique.length; i += 50) {
+    const list = unique.slice(i, i + 50).map((id) => `"${id.replace(/"/g, '')}"`).join(',');
+    const response = await fetchImpl(
+      `${config.supabaseUrl}/rest/v1/negative_comment_alerts?select=comment_id&platform=eq.youtube&hidden_confirmed=eq.true&comment_id=${encodeURIComponent(`in.(${list})`)}`,
+      { headers: sbHeaders(config) },
+    );
+    if (!response.ok) throw new Error(`숨김 확인 댓글 조회 실패(${response.status})`);
+    for (const row of await response.json()) found.add(String(row.comment_id));
+  }
+  return found;
+}
+
 export async function loadBotPublishedIds(config, ids, fetchImpl) {
   const found = new Set();
   const unique = [...new Set(ids.map(String).filter(Boolean))];
@@ -339,6 +357,18 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
     if (stillPublic.length) console.error(`[owner-public-audit:open-still-public] ${stillPublic.join(' ')}`);
   } catch (error) {
     summary.errors.push(`재감사 미처리 카드 공개 여부 확인 실패: ${String(error.message || error).slice(0, 120)}`);
+  }
+
+  try {
+    const publicIds = entries.flatMap((e) => e.comments.map((c) => c.id));
+    const back = [...await loadHiddenConfirmedIds(config, publicIds, fetchImpl)];
+    summary.hiddenRepublished = back.length;
+    if (back.length) {
+      console.error(`[owner-public-audit:hidden-republished] ${back.join(' ')}`);
+      summary.errors.push(`봇이 숨겼던 댓글 ${back.length}개가 다시 공개됨 — API로 재숨김 불가, 스튜디오에서 삭제 필요(ID는 로그)`);
+    }
+  } catch (error) {
+    summary.errors.push(`숨김 댓글 재공개 확인 실패: ${String(error.message || error).slice(0, 120)}`);
   }
 
   // 이미 알림행이 있는 댓글(봇·사람 판정)은 다시 판정하지 않는다.
