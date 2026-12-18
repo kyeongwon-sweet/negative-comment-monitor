@@ -8,8 +8,8 @@ const CH = 'UCxfjcCvRPOPzo6PeAttO4Dg';
 // Google Ads 조회 없이(광고 소재 없음) 제목 추론만 검증하는 기본 옵션.
 const NO_ADS = { loadAdCreatives: async () => new Map() };
 
-function world({ alerted = [], llm = 'ok', titleInState = true, fetchedTitle = '[26.10]새우깡제친_main_261029_제과_김하영', botApproved = [], ledgerFails = false, hiddenIds = [] } = {}) {
-  const calls = { cards: [], rows: [], hides: 0, videoLookups: 0 };
+function world({ alerted = [], llm = 'ok', titleInState = true, fetchedTitle = '[26.10]새우깡제친_main_261029_제과_김하영', botApproved = [], ledgerFails = false, hiddenIds = [], noticed = [] } = {}) {
+  const calls = { cards: [], rows: [], hides: 0, videoLookups: 0, ledgerWrites: [] };
   const json = (body, ok = true, status = 200) => ({ ok, status, json: async () => body, text: async () => JSON.stringify(body) });
   const threads = [
     { snippet: { videoId: 'v1', totalReplyCount: 1, topLevelComment: { id: 'bad', snippet: { textOriginal: '싸가지가 읍네', authorChannelId: { value: 'UCx' }, authorDisplayName: '@a' } } },
@@ -30,7 +30,7 @@ function world({ alerted = [], llm = 'ok', titleInState = true, fetchedTitle = '
     if (u.includes('/commentThreads')) return json({ items: threads });
     if (u.includes('negative_comment_alerts') && u.includes('hidden_confirmed=eq.true')) {
       const ids = decodeURIComponent(u).match(/comment_id=in\.\((.*)\)/)?.[1].split(',').map((v) => v.replace(/"/g, '')) || [];
-      return json(ids.filter((id) => hiddenIds.includes(id)).map((comment_id) => ({ comment_id })));
+      return json(ids.filter((id) => hiddenIds.includes(id)).map((comment_id) => ({ comment_id, comment_text: '숨겼던 댓글' })));
     }
     if (u.includes('negative_comment_alerts') && init.method === 'POST') { calls.rows.push(JSON.parse(init.body)); return json(null); }
     if (u.includes('negative_comment_alerts')) {
@@ -41,6 +41,10 @@ function world({ alerted = [], llm = 'ok', titleInState = true, fetchedTitle = '
     if (u.includes('chat.postMessage')) { calls.cards.push(JSON.parse(init.body)); return json({ ok: true, ts: '333.444' }); }
     if (u.includes('reactions.remove')) return json({ ok: true });
     if (u.includes('setModerationStatus')) { calls.hides += 1; return json({}); }
+    if (u.includes('cost_usage_ledger') && init.method === 'POST') { calls.ledgerWrites.push(JSON.parse(init.body)); return json(null); }
+    if (u.includes('cost_usage_ledger') && decodeURIComponent(u).includes('republished-notice:')) {
+      return json(noticed.map((id) => ({ run_key: `republished-notice:${id}` })));
+    }
     if (u.includes('cost_usage_ledger') && decodeURIComponent(u).includes('held-review:')) {
       return ledgerFails ? json({}, false, 500) : json(botApproved.map((id) => ({ run_key: `held-review:${id}` })));
     }
@@ -226,12 +230,28 @@ test('public audit workflow tracks a judging backlog when budget deferrals keep 
 });
 
 // 12-18: 먹는김에 옛 댓글 대량 공개. 봇이 숨겼던 댓글이 다시 공개되면 '이미 판정'으로 건너뛰지 말고 드러낸다.
-test('봇이 숨겼던 댓글이 공개 목록에 다시 나타나면 errors로 드러낸다(재숨김 불가 → 사람 삭제)', async () => {
-  const { fetchImpl, classifier } = world({ alerted: ['decided'], hiddenIds: ['decided'] });
-  const summary = await runPublicAudit(BASE, fetchImpl, Date.parse('2026-10-30T02:00:00Z'), classifier, NO_ADS);
+test('봇이 숨겼던 댓글이 다시 공개되면 담당 스레드에 링크로 한 번만 알리고 실행 실패로 세지 않는다', async () => {
+  const t = Date.parse('2026-10-30T02:00:00Z');
+  const first = world({ alerted: ['decided'], hiddenIds: ['decided'] });
+  const summary = await runPublicAudit(BASE, first.fetchImpl, t, first.classifier, NO_ADS);
   assert.equal(summary.hiddenRepublished, 1);
-  assert.ok(summary.errors.some((e) => /봇이 숨겼던 댓글 1개가 다시 공개됨/.test(e)));
-  const clean = await runPublicAudit(BASE, world({ alerted: ['decided'] }).fetchImpl, Date.parse('2026-10-30T02:00:00Z'), classifier, NO_ADS);
-  assert.equal(clean.hiddenRepublished, 0);
-  assert.ok(!clean.errors.some((e) => /다시 공개됨/.test(e)));
+  assert.equal(summary.hiddenRepublishedNotified, 1);
+  assert.ok(!summary.errors.some((e) => /다시 공개됨/.test(e)), '알림이 나갔으면 실패로 세지 않는다');
+  const notice = first.calls.cards.find((c) => /봇이 숨겼던 댓글 1개가 다시 공개됨/.test(c.text || ''));
+  assert.ok(notice, '재공개 알림 게시');
+  assert.equal(notice.thread_ts, '111.222', '최상위 단독 게시 금지');
+  assert.match(notice.text, /watch\?v=v1&lc=decided/);
+  assert.ok(first.calls.ledgerWrites.flat().some((r) => r.run_key === 'republished-notice:decided'), '한 번 알린 기록');
+  const again = world({ alerted: ['decided'], hiddenIds: ['decided'], noticed: ['decided'] });
+  const second = await runPublicAudit(BASE, again.fetchImpl, t, again.classifier, NO_ADS);
+  assert.equal(second.hiddenRepublished, 1);
+  assert.equal(second.hiddenRepublishedNotified, 0, '이미 알린 댓글은 다시 알리지 않는다');
+  assert.ok(!again.calls.cards.some((c) => /다시 공개됨/.test(c.text || '')));
+  const clean = world({ alerted: ['decided'] });
+  const none = await runPublicAudit(BASE, clean.fetchImpl, t, clean.classifier, NO_ADS);
+  assert.equal(none.hiddenRepublished, 0);
+  const dry = world({ alerted: ['decided'], hiddenIds: ['decided'] });
+  const drySummary = await runPublicAudit({ ...BASE, publicAuditDryRun: true }, dry.fetchImpl, t, dry.classifier, NO_ADS);
+  assert.equal(drySummary.hiddenRepublishedNotified, 0);
+  assert.equal(dry.calls.cards.length, 0, 'dry-run은 게시하지 않는다');
 });

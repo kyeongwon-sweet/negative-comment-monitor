@@ -206,18 +206,43 @@ const HELD_REVIEW_LEDGER_PREFIX = 'held-review:';
 // 댓글이 섞이면 재감사는 '이미 판정함'으로 건너뛰어 아무도 모른다 → 공개 목록에서 '숨김 확인된' 댓글을 직접 찾는다.
 // 공개로 돌아온 댓글은 API로 다시 숨겨지지 않으므로(위 주석) 사람이 스튜디오에서 지워야 한다 → 경고로 드러낸다.
 export async function loadHiddenConfirmedIds(config, ids, fetchImpl) {
-  const found = new Set();
+  return new Set((await loadHiddenConfirmedRows(config, ids, fetchImpl)).map((row) => String(row.comment_id)));
+}
+
+export async function loadHiddenConfirmedRows(config, ids, fetchImpl) {
+  const found = new Map();
   const unique = [...new Set(ids.map(String).filter(Boolean))];
   for (let i = 0; i < unique.length; i += 50) {
     const list = unique.slice(i, i + 50).map((id) => `"${id.replace(/"/g, '')}"`).join(',');
     const response = await fetchImpl(
-      `${config.supabaseUrl}/rest/v1/negative_comment_alerts?select=comment_id&platform=eq.youtube&hidden_confirmed=eq.true&comment_id=${encodeURIComponent(`in.(${list})`)}`,
+      `${config.supabaseUrl}/rest/v1/negative_comment_alerts?select=comment_id,comment_text&platform=eq.youtube&hidden_confirmed=eq.true&comment_id=${encodeURIComponent(`in.(${list})`)}`,
       { headers: sbHeaders(config) },
     );
     if (!response.ok) throw new Error(`숨김 확인 댓글 조회 실패(${response.status})`);
-    for (const row of await response.json()) found.add(String(row.comment_id));
+    for (const row of await response.json()) if (!found.has(String(row.comment_id))) found.set(String(row.comment_id), row);
+  }
+  return [...found.values()];
+}
+
+// 다시 공개된 '봇 숨김' 댓글은 담당자에게 링크로 한 번만 알린다(매 회차 실패로 세면 다른 장애를 가린다).
+const REPUBLISHED_NOTICE_PREFIX = 'republished-notice:';
+async function loadNoticedRepublished(config, ids, fetchImpl) {
+  const found = new Set();
+  for (let i = 0; i < ids.length; i += 50) {
+    const keys = ids.slice(i, i + 50).map((id) => `"${REPUBLISHED_NOTICE_PREFIX}${String(id).replace(/"/g, '')}"`).join(',');
+    const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/cost_usage_ledger?select=run_key&run_key=${encodeURIComponent(`in.(${keys})`)}`, { headers: sbHeaders(config) });
+    if (!response.ok) throw new Error(`재공개 알림 원장 조회 실패(${response.status})`);
+    for (const row of await response.json()) found.add(String(row.run_key).slice(REPUBLISHED_NOTICE_PREFIX.length));
   }
   return found;
+}
+
+export function republishedNoticeText(label, assignee, items) {
+  const lines = items.slice(0, 30).map(({ target, row }) => `• <${target.url}&lc=${row.comment_id}|${target.youtubeVideoId || '영상'}> — ${String(row.comment_text || '').replace(/\s+/g, ' ').slice(0, 60)}`);
+  return `:warning: *[${label}] 봇이 숨겼던 댓글 ${items.length}개가 다시 공개됨*${assignee ? ` <@${assignee}>` : ''}\n`
+    + '봇이나 사람이 한 작업이 아니라 YouTube 쪽에서 다시 보이게 된 것으로 보입니다. 한 번 공개된 댓글은 봇이 다시 숨길 수 없어요.\n'
+    + '스튜디오에서 아래 댓글을 직접 삭제해 주세요(삭제는 되돌릴 수 없음). 남겨도 되는 댓글이면 그대로 두셔도 됩니다.\n'
+    + lines.join('\n') + (items.length > 30 ? `\n…외 ${items.length - 30}개` : '');
 }
 
 export async function loadBotPublishedIds(config, ids, fetchImpl) {
@@ -369,11 +394,38 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
 
   try {
     const publicIds = entries.flatMap((e) => e.comments.map((c) => c.id));
-    const back = [...await loadHiddenConfirmedIds(config, publicIds, fetchImpl)];
-    summary.hiddenRepublished = back.length;
-    if (back.length) {
-      console.error(`[owner-public-audit:hidden-republished] ${back.join(' ')}`);
-      summary.errors.push(`봇이 숨겼던 댓글 ${back.length}개가 다시 공개됨 — API로 재숨김 불가, 스튜디오에서 삭제 필요(ID는 로그)`);
+    const backRows = await loadHiddenConfirmedRows(config, publicIds, fetchImpl);
+    summary.hiddenRepublished = backRows.length;
+    summary.hiddenRepublishedNotified = 0;
+    if (backRows.length) {
+      console.error(`[owner-public-audit:hidden-republished] ${backRows.map((r) => r.comment_id).join(' ')}`);
+      const targetById = new Map(entries.flatMap((e) => e.comments.map((c) => [String(c.id), e.target])));
+      const noticed = config.publicAuditDryRun ? new Set() : await loadNoticedRepublished(config, backRows.map((r) => r.comment_id), fetchImpl);
+      const groups = new Map();
+      for (const row of backRows) {
+        const target = targetById.get(String(row.comment_id));
+        if (!target || noticed.has(String(row.comment_id))) continue;
+        const route = ownerThreadRoute(target, config.slackAssignees);
+        if (!groups.has(route.scopeKey)) groups.set(route.scopeKey, { route, items: [] });
+        groups.get(route.scopeKey).items.push({ target, row });
+      }
+      for (const { route, items } of config.publicAuditDryRun ? [] : groups.values()) {
+        const ts = await ensureDailyThread(config, { kstDate: kstDateKey(now), scopeKey: route.scopeKey, productLabel: route.label, category: route.category, assignee: route.assignee }, fetchImpl);
+        if (!ts) throw new Error('재공개 알림 스레드 확보 실패');
+        const posted = await fetchImpl('https://slack.com/api/chat.postMessage', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${config.slackBotToken}`, 'content-type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ channel: config.slackChannelId, thread_ts: ts, text: republishedNoticeText(route.label, route.assignee, items), unfurl_links: false }),
+        }).then((r) => r.json()).catch(() => ({}));
+        if (!posted.ok) throw new Error(`재공개 알림 게시 실패: ${posted.error || 'unknown'}`);
+        const ledger = await fetchImpl(`${config.supabaseUrl}/rest/v1/cost_usage_ledger?on_conflict=run_key`, {
+          method: 'POST',
+          headers: sbHeaders(config, { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=minimal' }),
+          body: JSON.stringify(items.map(({ row }) => ({ run_key: `${REPUBLISHED_NOTICE_PREFIX}${row.comment_id}`, kst_date: kstDateKey(now), apify_usd: 0, anthropic_usd: 0 }))),
+        });
+        if (!ledger.ok) summary.errors.push(`재공개 알림 기록 실패(${ledger.status}) — 다음 회차에 다시 알릴 수 있음`);
+        summary.hiddenRepublishedNotified += items.length;
+      }
     }
   } catch (error) {
     summary.errors.push(`숨김 댓글 재공개 확인 실패: ${String(error.message || error).slice(0, 120)}`);
