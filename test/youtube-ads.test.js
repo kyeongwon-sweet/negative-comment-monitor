@@ -352,6 +352,50 @@ test('인지광고: 댓글 0개·댓글 수 변화 없는 영상은 commentThrea
   assert.deepEqual(result.countKeys, [{ videoId: 'v2', key: 'yt-ad-count:v2:3' }]);
 });
 
+// 12-21: 댓글 수가 바뀐 영상을 다시 읽을 때 출시일(08-14) 이후 댓글을 전부 다시 판정해, 캐시(90일)가
+// 지워진 8~9월 댓글 352건이 한꺼번에 알림·자동 숨김됐다. 출시일과 lookback 중 늦은 쪽부터만 봐야 한다.
+function oldAndNewCommentFetch() {
+  return async (input, init = {}) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'oauth2.googleapis.com') return jsonResponse({ access_token: 'tok' });
+    if (url.hostname === 'googleads.test') {
+      const query = JSON.parse(init.body).query;
+      if (query.includes('FROM customer_client')) return jsonResponse([{ results: [{ customerClient: { id: '815', clientCustomer: 'customers/815', manager: false, level: '1', status: 'ENABLED' } }] }]);
+      if (query.includes('FROM campaign ')) return jsonResponse([{ results: [{ campaign: { id: 'cp1', name: '[빙과] 인지', status: 'ENABLED', advertisingChannelType: 'VIDEO' } }] }]);
+      if (query.includes('FROM ad_group_ad_asset_view')) return jsonResponse([{ results: [{ campaign: { id: 'cp1', name: '[빙과] 인지' }, adGroupAd: { ad: { name: 'a' } }, asset: { resourceName: 'r', youtubeVideoAsset: { youtubeVideoId: 'v1', youtubeVideoTitle: 'v1' } } }] }]);
+      return jsonResponse([{ results: [] }]);
+    }
+    if (url.pathname.endsWith('/channels')) return jsonResponse({ items: [{ id: 'channel-1', snippet: { title: '라라스윗' } }] });
+    if (url.pathname.endsWith('/videos')) return jsonResponse({ items: [{ id: 'v1', snippet: { channelId: 'channel-1', title: 'v1' }, statistics: { commentCount: '2' } }] });
+    if (url.pathname.endsWith('/commentThreads')) {
+      return jsonResponse({ items: [
+        { id: 't-new', snippet: { totalReplyCount: 0, topLevelComment: { id: 'c-new', snippet: { textOriginal: '별로', publishedAt: '2026-12-20T00:00:00Z' } } } },
+        { id: 't-old', snippet: { totalReplyCount: 0, topLevelComment: { id: 'c-old', snippet: { textOriginal: '광고 그만', publishedAt: '2026-10-01T00:00:00Z' } } } },
+      ] });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+}
+
+test('인지광고: 출시일(ALERT_AFTER)이 오래돼도 lookback보다 옛 댓글은 다시 판정하지 않는다', async () => {
+  const now = Date.parse('2026-12-21T01:00:00Z');
+  const result = await buildYouTubeAdEntries({ ...CFG, youtubeAdsAlertAfter: '2026-08-14T09:34:17Z' }, oldAndNewCommentFetch(), now);
+  assert.deepEqual(result.entries.flatMap((entry) => entry.comments.map((comment) => comment.id)), ['c-new']);
+  assert.equal(result.comments, 1);
+});
+
+test('인지광고: 출시일이 lookback보다 늦으면 출시일 이전 댓글은 계속 제외한다', async () => {
+  const now = Date.parse('2026-12-21T01:00:00Z');
+  const result = await buildYouTubeAdEntries({ ...CFG, youtubeAdsAlertAfter: '2026-12-20T12:00:00Z' }, oldAndNewCommentFetch(), now);
+  assert.deepEqual(result.entries.flatMap((entry) => entry.comments.map((comment) => comment.id)), []);
+});
+
+test('인지광고 백필: ALERT_AFTER를 비우고 lookback을 늘리면 그만큼 옛 댓글까지 읽는다', async () => {
+  const now = Date.parse('2026-12-21T01:00:00Z');
+  const result = await buildYouTubeAdEntries({ ...CFG, youtubeAdsAlertAfter: '', youtubeAdsLookbackDays: 90 }, oldAndNewCommentFetch(), now);
+  assert.deepEqual(result.entries.flatMap((entry) => entry.comments.map((comment) => comment.id)).sort(), ['c-new', 'c-old']);
+});
+
 test('인지광고: 원장 조회가 실패하면 예전처럼 댓글 있는 영상을 전부 읽는다(fail-open)', async () => {
   const threadReads = [];
   const fetchImpl = async (input, init = {}) => {

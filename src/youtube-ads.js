@@ -531,9 +531,13 @@ export async function buildYouTubeAdEntries(config, fetchImpl = fetch, now = Dat
 
   const channel = await fetchOwnedYouTubeChannel(config, youtubeToken, fetchImpl);
   const videos = await fetchOwnedYouTubeVideos(config, [...byVideo.values()], channel.id, youtubeToken, fetchImpl);
-  const cutoffMs = config.youtubeAdsAlertAfter
-    ? Date.parse(config.youtubeAdsAlertAfter)
-    : now - config.youtubeAdsLookbackDays * 24 * 60 * 60 * 1000;
+  // 12-21: 출시일(ALERT_AFTER=08-14)만 기준으로 삼으면 댓글 수가 바뀐 영상을 다시 읽을 때 8월 댓글까지
+  // 전부 다시 판정한다. 분류 캐시는 90일 뒤 지워지므로 몇 달 공개돼 있던 옛 댓글이 새로 판정돼
+  // 352건이 한꺼번에 알림·자동 숨김됐다('새 기준은 새 댓글에만', 10-12 결정과 어긋남).
+  // → 출시일과 lookback(평시 14일) 중 늦은 쪽부터만 본다. 백필은 ALERT_AFTER를 비우고 lookback만 늘린다.
+  const lookbackCutoffMs = now - config.youtubeAdsLookbackDays * 24 * 60 * 60 * 1000;
+  const alertAfterMs = config.youtubeAdsAlertAfter ? Date.parse(config.youtubeAdsAlertAfter) : Number.NaN;
+  const cutoffMs = Number.isFinite(alertAfterMs) ? Math.max(alertAfterMs, lookbackCutoffMs) : lookbackCutoffMs;
   const safeCutoff = Number.isFinite(cutoffMs) ? cutoffMs : 0;
   const entries = [];
   let commentCount = 0;

@@ -304,10 +304,120 @@ jobs:
           META_ADS_FORCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.monitor_chain }}
           META_ADS_AUTO_HIDE: 'true'
           DRY_RUN: 'false'
+      - name: Refresh moderation reminders
+        # 지난 '실제 숨김 미확인' 리마인드에서 처리된 줄을 '✅ 처리됨'으로 바꾼다(죽은 카드 링크 제거, 12-02).
+        if: ${{ always() }}
+        continue-on-error: true
+        run: node src/moderation-reminder-refresh.js
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+      - name: Kick late owner-channel monitor
+        # 소유채널 보조 모니터 '17 */3' 크론이 실제 8~12시간 간격으로 밀린다(11-24~25 워치독 경고 반복).
+        # 이 메인 감시는 ~45분마다 확실히 돌므로, 최근 정상 회차가 3.5시간 넘게 없으면 한 번 대신 실행시킨다.
+        if: ${{ always() }}
+        continue-on-error: true
+        run: node src/youtube-owner-kick.js
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YOUTUBE_OWNER_KICK_AFTER_HOURS: '3.5'
+      - name: Sync new negative comments to Google Sheet
+        if: ${{ always() }}
+        continue-on-error: true
+        run: npm run sync:negative-comment-sheet
+        env:
+          NEGATIVE_COMMENT_SHEET_WEBHOOK_URL: ${{ secrets.NEGATIVE_COMMENT_SHEET_WEBHOOK_URL }}
+          NEGATIVE_COMMENT_SHEET_WEBHOOK_TOKEN: ${{ secrets.NEGATIVE_COMMENT_SHEET_WEBHOOK_TOKEN }}
+          NEGATIVE_COMMENT_SHEET_FAILURE_THRESHOLD: '3'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_ASSIGNEE_OTHER: ${{ vars.SLACK_ASSIGNEE_OTHER }}
+          SLACK_ASSIGNEE_P_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_P_ADDITIONAL }}
+          SLACK_ASSIGNEE_JD_VIRAL: ${{ vars.SLACK_ASSIGNEE_JD_VIRAL }}
+          SLACK_ASSIGNEE_PBACHI: ${{ vars.SLACK_ASSIGNEE_PBACHI }}
+          SLACK_ASSIGNEE_BB_PRIMARY: ${{ vars.SLACK_ASSIGNEE_BB_PRIMARY }}
+          SLACK_ASSIGNEE_BB_SPONSORSHIP: ${{ vars.SLACK_ASSIGNEE_BB_SPONSORSHIP }}
+          SLACK_ASSIGNEE_BB_VIRAL_BANNER: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_BANNER }}
+          SLACK_ASSIGNEE_BB_VIRAL_VIDEO: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_VIDEO }}
+          SLACK_ASSIGNEE_BB_AWARENESS: ${{ vars.SLACK_ASSIGNEE_BB_AWARENESS }}
+          SLACK_ASSIGNEE_JD_AWARENESS: ${{ vars.SLACK_ASSIGNEE_JD_AWARENESS }}
+          SLACK_ASSIGNEE_SATELLITE_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_SATELLITE_OVERRIDE }}
+          SLACK_ASSIGNEE_BB_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_BB_ADDITIONAL }}
+          SLACK_ASSIGNEE_PBACHI_MUKSTAR: ${{ vars.SLACK_ASSIGNEE_PBACHI_MUKSTAR }}
+          SLACK_ASSIGNEE_PBACHI_VIRAL: ${{ vars.SLACK_ASSIGNEE_PBACHI_VIRAL }}
+          SLACK_ASSIGNEE_SPONSORSHIP_CREATORS: ${{ vars.SLACK_ASSIGNEE_SPONSORSHIP_CREATORS }}
+          SLACK_ASSIGNEE_PBACHI_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_PBACHI_OVERRIDE }}
+          SLACK_ASSIGNEE_P_OWNED_YOUTUBE: ${{ vars.SLACK_ASSIGNEE_P_OWNED_YOUTUBE }}
+          SLACK_ASSIGNEE_JD_PRIMARY: ${{ vars.SLACK_ASSIGNEE_JD_PRIMARY }}
+      - name: Mark healed failure alerts as recovered
+        # 일시 장애가 다음 회차에 저절로 풀리면, 남아 있던 '실행 실패' 알림에 '자동 회복'을 표시한다(삭제는 안 함).
+        # 플랫폼 수집 상태가 실제로 정상(연속 실패 0 + 알림 이후 성공)일 때만 고친다.
+        if: ${{ success() }}
+        continue-on-error: true
+        run: node src/notify-failure.js --recovered
+        env:
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      - name: Notify Slack on failure
+        # verify_anthropic=true is an operator diagnostic. A failed credit/key probe is
+        # already visible in Actions and must not masquerade as a collection outage.
+        if: ${{ failure() && !(github.event_name == 'workflow_dispatch' && inputs.verify_anthropic) }}
+        continue-on-error: true
+        run: node src/notify-failure.js
+        env:
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MONITOR_FAILURE_ALERT_COOLDOWN_HOURS: 12
+          SLACK_ASSIGNEE_OTHER: ${{ vars.SLACK_ASSIGNEE_OTHER }}
+          SLACK_ASSIGNEE_P_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_P_ADDITIONAL }}
+          SLACK_ASSIGNEE_JD_VIRAL: ${{ vars.SLACK_ASSIGNEE_JD_VIRAL }}
+          SLACK_ASSIGNEE_PBACHI: ${{ vars.SLACK_ASSIGNEE_PBACHI }}
+          SLACK_ASSIGNEE_BB_PRIMARY: ${{ vars.SLACK_ASSIGNEE_BB_PRIMARY }}
+          SLACK_ASSIGNEE_BB_SPONSORSHIP: ${{ vars.SLACK_ASSIGNEE_BB_SPONSORSHIP }}
+          SLACK_ASSIGNEE_BB_VIRAL_BANNER: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_BANNER }}
+          SLACK_ASSIGNEE_BB_VIRAL_VIDEO: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_VIDEO }}
+          SLACK_ASSIGNEE_BB_AWARENESS: ${{ vars.SLACK_ASSIGNEE_BB_AWARENESS }}
+          SLACK_ASSIGNEE_JD_AWARENESS: ${{ vars.SLACK_ASSIGNEE_JD_AWARENESS }}
+          SLACK_ASSIGNEE_SATELLITE_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_SATELLITE_OVERRIDE }}
+          SLACK_ASSIGNEE_BB_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_BB_ADDITIONAL }}
+          SLACK_ASSIGNEE_PBACHI_MUKSTAR: ${{ vars.SLACK_ASSIGNEE_PBACHI_MUKSTAR }}
+          SLACK_ASSIGNEE_PBACHI_VIRAL: ${{ vars.SLACK_ASSIGNEE_PBACHI_VIRAL }}
+          SLACK_ASSIGNEE_SPONSORSHIP_CREATORS: ${{ vars.SLACK_ASSIGNEE_SPONSORSHIP_CREATORS }}
+          SLACK_ASSIGNEE_PBACHI_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_PBACHI_OVERRIDE }}
+          SLACK_ASSIGNEE_P_OWNED_YOUTUBE: ${{ vars.SLACK_ASSIGNEE_P_OWNED_YOUTUBE }}
+          SLACK_ASSIGNEE_JD_PRIMARY: ${{ vars.SLACK_ASSIGNEE_JD_PRIMARY }}
+          FAILURE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  awareness-ads:
+    # 인지광고(틱톡·유튜브) 하루 1회 아침 확인은 감시 루프와 나란히 따로 돈다(12-21).
+    # 루프 뒤에 붙어 있을 때는 루프(~50분)+틱톡(25~32분)이 70분 제한을 넘어 12-14~12-20 아침마다
+    # 틱톡 단계에서 잘렸다. 하루 1회 완료 기록이 안 남아 매 회차 다시 돌다 잘렸고, 뒤 단계
+    # (유튜브 확인·리마인드·시트 동기화·실패 알림)까지 못 돌았는데 경고도 없었다.
+    # 같은 run 안의 job이라 트리거와 동시 실행 그룹은 감시 루프와 같다.
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
       - name: Poll TikTok awareness ad comments
+        id: tiktok_ads
         # TikTok Marketing API는 웹훅 대신 폴링. Meta와 같은 KST 8~11 자가치유 창을 사용한다.
         # 캠페인명에 AD_CAMPAIGN_NAME_FILTER(기본 '빙과')가 포함된 광고만 수집한다.
-        if: ${{ always() }}
+        # 광고그룹마다 comment/list를 한 번씩 부른다(12-13 1,113개 25분 → 12-21 32분, 계속 는다).
+        # 단계 시간 제한으로 뒤 단계를 굶기지 않고, 실패·시간 초과는 아래 결과 기록 단계가 Slack에 알린다.
+        timeout-minutes: 40
+        continue-on-error: true
         run: node src/tiktok-ads-run.js
         env:
           LLM_PROVIDER: gemini
@@ -359,19 +469,39 @@ jobs:
           TIKTOK_ADS_LOOKBACK_DAYS: '7'
           TIKTOK_ADS_ALERT_AFTER: ${{ vars.TIKTOK_ADS_ALERT_AFTER }}
           TIKTOK_ADS_MAX_COMMENTS_PER_ADGROUP: '100'
-          TIKTOK_ADS_CONCURRENCY: '1'
+          # 08-28 백필이 5개 동시·0.25초 간격으로 한도 오류 없이 끝났다. 평시는 3개 동시·1초 간격(초당 약 2회).
+          TIKTOK_ADS_CONCURRENCY: '3'
           TIKTOK_ADS_REQUEST_DELAY_MS: '1000'
           TIKTOK_ADS_WINDOW_START: '8'
           TIKTOK_ADS_WINDOW_END: '11'
           TIKTOK_ADS_FORCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.monitor_chain }}
           TIKTOK_ADS_AUTO_HIDE: 'true'
           DRY_RUN: 'false'
+      - name: Record TikTok Ads auxiliary outcome
+        # 12-14~12-20 틱톡 단계가 매일 잘렸는데 경고가 없었다. 시간 초과 포함 2회 연속 실패면 degraded 경고.
+        if: ${{ always() }}
+        continue-on-error: true
+        run: node src/record-auxiliary-outcome.js
+        env:
+          AUXILIARY_HEALTH_KEY: tiktok_ads
+          AUXILIARY_OUTCOME: ${{ steps.tiktok_ads.outcome }}
+          AUXILIARY_COMPONENT: TikTok 인지광고 수집
+          AUXILIARY_REASON: TikTok 광고 댓글 조회·판정 단계 실패(시간 초과 포함)
+          AUXILIARY_FAILURE_THRESHOLD: '2'
+          AUXILIARY_ALERT_COOLDOWN_HOURS: '24'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          FAILURE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: Poll YouTube awareness ad comments
         id: youtube_ads
         # Google Ads 관리자 산하 활성 일반 계정에서 설정 키워드가 포함된 캠페인 영상을 찾고,
         # 채널 OAuth로 조회 가능한 광고 영상 댓글과 답글을 읽는다. KST 하루 1회 멱등 실행.
         if: ${{ always() }}
         continue-on-error: true
+        # 평소 2분. 밀린 날 따라잡기도 이 안에서 끝나야 결과 기록 단계가 돈다.
+        timeout-minutes: 30
         run: node src/youtube-ads-run.js
         env:
           LLM_PROVIDER: gemini
@@ -452,96 +582,6 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_ASSIGNEE_OTHER: ${{ vars.SLACK_ASSIGNEE_OTHER }}
-          SLACK_ASSIGNEE_P_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_P_ADDITIONAL }}
-          SLACK_ASSIGNEE_JD_VIRAL: ${{ vars.SLACK_ASSIGNEE_JD_VIRAL }}
-          SLACK_ASSIGNEE_PBACHI: ${{ vars.SLACK_ASSIGNEE_PBACHI }}
-          SLACK_ASSIGNEE_BB_PRIMARY: ${{ vars.SLACK_ASSIGNEE_BB_PRIMARY }}
-          SLACK_ASSIGNEE_BB_SPONSORSHIP: ${{ vars.SLACK_ASSIGNEE_BB_SPONSORSHIP }}
-          SLACK_ASSIGNEE_BB_VIRAL_BANNER: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_BANNER }}
-          SLACK_ASSIGNEE_BB_VIRAL_VIDEO: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_VIDEO }}
-          SLACK_ASSIGNEE_BB_AWARENESS: ${{ vars.SLACK_ASSIGNEE_BB_AWARENESS }}
-          SLACK_ASSIGNEE_JD_AWARENESS: ${{ vars.SLACK_ASSIGNEE_JD_AWARENESS }}
-          SLACK_ASSIGNEE_SATELLITE_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_SATELLITE_OVERRIDE }}
-          SLACK_ASSIGNEE_BB_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_BB_ADDITIONAL }}
-          SLACK_ASSIGNEE_PBACHI_MUKSTAR: ${{ vars.SLACK_ASSIGNEE_PBACHI_MUKSTAR }}
-          SLACK_ASSIGNEE_PBACHI_VIRAL: ${{ vars.SLACK_ASSIGNEE_PBACHI_VIRAL }}
-          SLACK_ASSIGNEE_SPONSORSHIP_CREATORS: ${{ vars.SLACK_ASSIGNEE_SPONSORSHIP_CREATORS }}
-          SLACK_ASSIGNEE_PBACHI_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_PBACHI_OVERRIDE }}
-          SLACK_ASSIGNEE_P_OWNED_YOUTUBE: ${{ vars.SLACK_ASSIGNEE_P_OWNED_YOUTUBE }}
-          SLACK_ASSIGNEE_JD_PRIMARY: ${{ vars.SLACK_ASSIGNEE_JD_PRIMARY }}
-          FAILURE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      - name: Refresh moderation reminders
-        # 지난 '실제 숨김 미확인' 리마인드에서 처리된 줄을 '✅ 처리됨'으로 바꾼다(죽은 카드 링크 제거, 12-02).
-        if: ${{ always() }}
-        continue-on-error: true
-        run: node src/moderation-reminder-refresh.js
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
-      - name: Kick late owner-channel monitor
-        # 소유채널 보조 모니터 '17 */3' 크론이 실제 8~12시간 간격으로 밀린다(11-24~25 워치독 경고 반복).
-        # 이 메인 감시는 ~45분마다 확실히 돌므로, 최근 정상 회차가 3.5시간 넘게 없으면 한 번 대신 실행시킨다.
-        if: ${{ always() }}
-        continue-on-error: true
-        run: node src/youtube-owner-kick.js
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          YOUTUBE_OWNER_KICK_AFTER_HOURS: '3.5'
-      - name: Sync new negative comments to Google Sheet
-        if: ${{ always() }}
-        continue-on-error: true
-        run: npm run sync:negative-comment-sheet
-        env:
-          NEGATIVE_COMMENT_SHEET_WEBHOOK_URL: ${{ secrets.NEGATIVE_COMMENT_SHEET_WEBHOOK_URL }}
-          NEGATIVE_COMMENT_SHEET_WEBHOOK_TOKEN: ${{ secrets.NEGATIVE_COMMENT_SHEET_WEBHOOK_TOKEN }}
-          NEGATIVE_COMMENT_SHEET_FAILURE_THRESHOLD: '3'
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_ASSIGNEE_OTHER: ${{ vars.SLACK_ASSIGNEE_OTHER }}
-          SLACK_ASSIGNEE_P_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_P_ADDITIONAL }}
-          SLACK_ASSIGNEE_JD_VIRAL: ${{ vars.SLACK_ASSIGNEE_JD_VIRAL }}
-          SLACK_ASSIGNEE_PBACHI: ${{ vars.SLACK_ASSIGNEE_PBACHI }}
-          SLACK_ASSIGNEE_BB_PRIMARY: ${{ vars.SLACK_ASSIGNEE_BB_PRIMARY }}
-          SLACK_ASSIGNEE_BB_SPONSORSHIP: ${{ vars.SLACK_ASSIGNEE_BB_SPONSORSHIP }}
-          SLACK_ASSIGNEE_BB_VIRAL_BANNER: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_BANNER }}
-          SLACK_ASSIGNEE_BB_VIRAL_VIDEO: ${{ vars.SLACK_ASSIGNEE_BB_VIRAL_VIDEO }}
-          SLACK_ASSIGNEE_BB_AWARENESS: ${{ vars.SLACK_ASSIGNEE_BB_AWARENESS }}
-          SLACK_ASSIGNEE_JD_AWARENESS: ${{ vars.SLACK_ASSIGNEE_JD_AWARENESS }}
-          SLACK_ASSIGNEE_SATELLITE_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_SATELLITE_OVERRIDE }}
-          SLACK_ASSIGNEE_BB_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_BB_ADDITIONAL }}
-          SLACK_ASSIGNEE_PBACHI_MUKSTAR: ${{ vars.SLACK_ASSIGNEE_PBACHI_MUKSTAR }}
-          SLACK_ASSIGNEE_PBACHI_VIRAL: ${{ vars.SLACK_ASSIGNEE_PBACHI_VIRAL }}
-          SLACK_ASSIGNEE_SPONSORSHIP_CREATORS: ${{ vars.SLACK_ASSIGNEE_SPONSORSHIP_CREATORS }}
-          SLACK_ASSIGNEE_PBACHI_OVERRIDE: ${{ vars.SLACK_ASSIGNEE_PBACHI_OVERRIDE }}
-          SLACK_ASSIGNEE_P_OWNED_YOUTUBE: ${{ vars.SLACK_ASSIGNEE_P_OWNED_YOUTUBE }}
-          SLACK_ASSIGNEE_JD_PRIMARY: ${{ vars.SLACK_ASSIGNEE_JD_PRIMARY }}
-      - name: Mark healed failure alerts as recovered
-        # 일시 장애가 다음 회차에 저절로 풀리면, 남아 있던 '실행 실패' 알림에 '자동 회복'을 표시한다(삭제는 안 함).
-        # 플랫폼 수집 상태가 실제로 정상(연속 실패 0 + 알림 이후 성공)일 때만 고친다.
-        if: ${{ success() }}
-        continue-on-error: true
-        run: node src/notify-failure.js --recovered
-        env:
-          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      - name: Notify Slack on failure
-        # verify_anthropic=true is an operator diagnostic. A failed credit/key probe is
-        # already visible in Actions and must not masquerade as a collection outage.
-        if: ${{ failure() && !(github.event_name == 'workflow_dispatch' && inputs.verify_anthropic) }}
-        continue-on-error: true
-        run: node src/notify-failure.js
-        env:
-          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MONITOR_FAILURE_ALERT_COOLDOWN_HOURS: 12
           SLACK_ASSIGNEE_OTHER: ${{ vars.SLACK_ASSIGNEE_OTHER }}
           SLACK_ASSIGNEE_P_ADDITIONAL: ${{ vars.SLACK_ASSIGNEE_P_ADDITIONAL }}
           SLACK_ASSIGNEE_JD_VIRAL: ${{ vars.SLACK_ASSIGNEE_JD_VIRAL }}

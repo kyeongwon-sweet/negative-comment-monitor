@@ -339,3 +339,46 @@ test('소유채널 빠른 감시는 최근 12시간 이상을 본다(할당량 �
   const hours = Number(yml.match(/YOUTUBE_OWNER_FAST_LOOKBACK_HOURS: '(\d+)'/)?.[1]);
   assert.ok(hours >= 12, `lookback=${hours}`);
 });
+
+// 12-21: 틱톡·유튜브 인지광고 아침 확인이 감시 루프 뒤에 붙어 있어 루프(~50분)+틱톡(25~32분)이 70분 제한을
+// 넘었다. 12-14~12-20 매일 틱톡 단계에서 잘려 하루 1회 확인이 한 번도 안 끝났고, 경고도 없었다.
+test('인지광고 아침 확인은 감시 루프와 다른 job에서 단계 시간 제한·결과 기록과 함께 돈다', () => {
+  const yml = monitorWorkflow.replace(/\r\n/g, '\n');
+  const monitorStart = yml.indexOf('\n  monitor:\n');
+  const adsStart = yml.indexOf('\n  awareness-ads:\n');
+  assert.ok(monitorStart > 0 && adsStart > monitorStart, 'awareness-ads job must follow the monitor job');
+  const monitorJob = yml.slice(monitorStart, adsStart);
+  const adsJob = yml.slice(adsStart);
+  for (const script of ['node src/tiktok-ads-run.js', 'node src/youtube-ads-run.js']) {
+    assert.ok(!monitorJob.includes(script), `${script} must not share the 70-minute loop job`);
+    assert.ok(adsJob.includes(script), `${script} must run in the awareness-ads job`);
+  }
+  assert.doesNotMatch(adsJob, /\n    needs:/, 'awareness-ads must run alongside the loop, not after it');
+  const step = (name) => {
+    const start = adsJob.indexOf(`- name: ${name}\n`);
+    assert.ok(start >= 0, `missing step: ${name}`);
+    const next = adsJob.indexOf('\n      - ', start + 1);
+    return next < 0 ? adsJob.slice(start) : adsJob.slice(start, next);
+  };
+  const tiktok = step('Poll TikTok awareness ad comments');
+  const youtube = step('Poll YouTube awareness ad comments');
+  let stepBudget = 0;
+  for (const poll of [tiktok, youtube]) {
+    assert.match(poll, /continue-on-error:\s*true/);
+    const minutes = Number(poll.match(/\n {8}timeout-minutes:\s*(\d+)/)?.[1]);
+    assert.ok(minutes > 0, 'each ad poll needs its own step time limit');
+    stepBudget += minutes;
+  }
+  const jobMinutes = Number(adsJob.match(/\n {4}timeout-minutes:\s*(\d+)/)?.[1]);
+  assert.ok(stepBudget + 5 <= jobMinutes, `step limits ${stepBudget}m must leave room for recorders within ${jobMinutes}m`);
+  assert.match(tiktok, /id:\s*tiktok_ads/);
+  const concurrency = Number(tiktok.match(/TIKTOK_ADS_CONCURRENCY:\s*'(\d+)'/)?.[1]);
+  assert.ok(concurrency >= 2 && concurrency <= 5, `TikTok comment/list concurrency=${concurrency}`);
+  const tiktokRecord = step('Record TikTok Ads auxiliary outcome');
+  assert.match(tiktokRecord, /if:\s*\$\{\{ always\(\) \}\}/);
+  assert.match(tiktokRecord, /AUXILIARY_HEALTH_KEY:\s*tiktok_ads/);
+  assert.match(tiktokRecord, /AUXILIARY_OUTCOME:\s*\$\{\{ steps\.tiktok_ads\.outcome \}\}/);
+  const youtubeRecord = step('Record YouTube Ads auxiliary outcome');
+  assert.match(youtubeRecord, /AUXILIARY_OUTCOME:\s*\$\{\{ steps\.youtube_ads\.outcome \}\}/);
+  assert.ok(adsJob.indexOf('Record TikTok Ads auxiliary outcome') < adsJob.indexOf('Poll YouTube awareness ad comments'));
+});
