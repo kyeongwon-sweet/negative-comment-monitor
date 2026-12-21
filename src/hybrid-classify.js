@@ -10,6 +10,7 @@ import {
 } from './cache.js';
 import { loadFalsePositives } from './review.js';
 import { isAdCommentSource } from './routing.js';
+import { OTHER_BRAND_MENTION_CATEGORY, isHumanReviewOnlyCategory } from './human-review-category.js';
 import { isHighConfidenceOwnerRisk } from './youtube-owner-risk.js';
 
 // 사람이 오탐(false_positive)으로 표시한 지문의 강제 정상 결과(분류기 해시와 무관하게 최우선).
@@ -442,6 +443,18 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
       const category = String(risk.category || '').replace(/\s+/g, '');
       if (category !== '정상' && category !== '정상댓글') return;
       p.out[index] = { ...risk, alert: false, normalCategoryGuard: true };
+    });
+  }
+
+  // 12-21 사용자 결정("사람이 보고 판단하게 해"): 광고 댓글의 '타 브랜드 언급'은 숨기지 않는 사람 판단 카드다.
+  // 광고가 아닌 지면(위성·협찬·소유)은 예전 기준(다른 브랜드 단순 언급=정상)을 그대로 지킨다.
+  for (let e = 0; e < prepared.length; e += 1) {
+    const awarenessAd = entries[e]?.target?.awarenessAdScope === true;
+    prepared[e].out.forEach((risk, index) => {
+      if (!risk || risk.alert !== true || !isHumanReviewOnlyCategory(risk.category)) return;
+      prepared[e].out[index] = awarenessAd
+        ? { ...risk, category: OTHER_BRAND_MENTION_CATEGORY, priority: 'normal', humanReviewOnly: true }
+        : { ...risk, alert: false, otherBrandOutsideAdsGuard: true };
     });
   }
 

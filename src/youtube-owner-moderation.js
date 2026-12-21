@@ -5,6 +5,7 @@ import { extractPostKey } from './delta.js';
 import { kstDateKey } from './schedule.js';
 import { refreshGoogleAccessToken } from './youtube-ads.js';
 import { syncHiddenYouTubeSlackCards } from './youtube-hidden-slack.js';
+import { isHumanReviewOnlyCategory } from './human-review-category.js';
 
 export const YOUTUBE_OWNER_HIDE_CONFIRMATION = 'HIDE_ALL_YOUTUBE_AD_ALERTS';
 export const YOUTUBE_OWNER_SINGLE_HIDE_CONFIRMATION = 'HIDE_ONE_YOUTUBE_AD_ALERT';
@@ -144,7 +145,7 @@ export async function loadYouTubeOwnerAlerts(config, fetchImpl = fetch, { action
     : '';
   for (let offset = 0; ; offset += 1000) {
     let pathname = 'negative_comment_alerts'
-      + '?select=id,source,platform,comment_id,comment_text,post_url,review_decision,reviewed_by,reviewed_at,hidden_confirmed,hidden_confirmed_at,slack_channel_id,slack_ts,alerted_at'
+      + '?select=id,source,platform,comment_id,comment_text,post_url,category,review_decision,reviewed_by,reviewed_at,hidden_confirmed,hidden_confirmed_at,slack_channel_id,slack_ts,alerted_at'
       + alertSourceQuery(config)
       + '&order=alerted_at.asc'
       + `&offset=${offset}&limit=1000`;
@@ -381,6 +382,8 @@ function alertDisposition(alert, { singleAlert = false, autoHideAllNegatives = f
   if (decision === 'hide') return singleAlert ? 'eligible' : 'human_keep';
   // 알 수 없는 사람 결정이나 결정값 없이 행위자/시각만 있는 행도 fail-closed.
   if (decision || alert.reviewed_by || alert.reviewed_at) return 'human_keep';
+  // '타 브랜드 언급'은 사람이 보고 정하는 카드다(12-21 사용자 결정). 사람이 [숨김]을 누르면 위 decision=hide 경로로 숨긴다.
+  if (isHumanReviewOnlyCategory(alert.category)) return 'human_review';
   return 'eligible';
 }
 
@@ -390,6 +393,7 @@ export function groupAlertsByOwner(alerts, ownerByVideo, options = {}) {
   let unmatchedVideo = 0;
   let alreadyMarkedHidden = 0;
   let skippedHumanDecision = 0;
+  let awaitingHumanReview = 0;
   for (const alert of alerts) {
     const disposition = alertDisposition(alert, options);
     if (disposition === 'hidden') {
@@ -398,6 +402,10 @@ export function groupAlertsByOwner(alerts, ownerByVideo, options = {}) {
     }
     if (disposition === 'human_keep') {
       skippedHumanDecision += 1;
+      continue;
+    }
+    if (disposition === 'human_review') {
+      awaitingHumanReview += 1;
       continue;
     }
     if (!String(alert.comment_id || '').trim()) {
@@ -412,7 +420,7 @@ export function groupAlertsByOwner(alerts, ownerByVideo, options = {}) {
     if (!groups.has(owner)) groups.set(owner, []);
     groups.get(owner).push(alert);
   }
-  return { groups, missingCommentId, unmatchedVideo, alreadyMarkedHidden, skippedHumanDecision };
+  return { groups, missingCommentId, unmatchedVideo, alreadyMarkedHidden, skippedHumanDecision, awaitingHumanReview };
 }
 
 async function listVisibleCommentIds(config, ids, accessToken, fetchImpl) {
@@ -742,6 +750,7 @@ export async function moderateYouTubeOwnerAlerts(config = loadYouTubeOwnerModera
       unmatchedVideo: 0,
       alreadyMarkedHidden: alerts.filter((row) => alertDisposition(row, dispositionOptions) === 'hidden').length,
       skippedHumanDecision: alerts.filter((row) => alertDisposition(row, dispositionOptions) === 'human_keep').length,
+      awaitingHumanReview: alerts.filter((row) => alertDisposition(row, dispositionOptions) === 'human_review').length,
       attempted: 0,
       hidden: 0,
       unavailableOrAlreadyHidden: 0,
@@ -808,6 +817,7 @@ export async function moderateYouTubeOwnerAlerts(config = loadYouTubeOwnerModera
     unmatchedVideo: grouped.unmatchedVideo,
     alreadyMarkedHidden: grouped.alreadyMarkedHidden,
     skippedHumanDecision: grouped.skippedHumanDecision,
+    awaitingHumanReview: grouped.awaitingHumanReview,
     attempted: 0,
     hidden: 0,
     unavailableOrAlreadyHidden: 0,
@@ -971,6 +981,7 @@ async function writeSummary(result) {
     `- 모드: ${result.dryRun ? 'DRY RUN' : '실제 숨김'}`,
     `- 전체 YouTube 광고 알림: ${result.totalAlerts}`,
     `- 사람 결정으로 제외(무시·완료 등): ${result.skippedHumanDecision}`,
+    `- 사람 판단 대기(타 브랜드 언급, 자동 숨김 안 함): ${result.awaitingHumanReview ?? 0}`,
     `- 실제 숨김: ${result.hidden}`,
     `- 이미 숨김/삭제되어 조회 불가: ${result.unavailableOrAlreadyHidden}`,
     `- 숨김 중 삭제·미존재: ${result.moderationUnavailable}`,

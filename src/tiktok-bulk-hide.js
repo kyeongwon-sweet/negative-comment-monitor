@@ -7,6 +7,7 @@ import {
   fetchTikTokAds,
   fetchTikTokAdgroupComments,
 } from './tiktok-ads.js';
+import { isHumanReviewOnlyCategory } from './human-review-category.js';
 
 // 틱톡 광고 부정댓글 일괄 숨김. 유튜브 owner-moderation 패턴 미러링 + 동일 안전장치:
 //  - dry-run 기본 true, 라이브는 TIKTOK_BULK_HIDE_CONFIRM 확인 토큰 필요(오발 방지)
@@ -83,20 +84,27 @@ function encodedIdList(values) {
 // 사람이 아직 결정하지 않은(review_decision null) tiktok_ads 알림만. hide/complete/false_positive는 제외.
 export async function loadUnhiddenTikTokAlerts(config, fetchImpl = fetch) {
   const url = `${config.supabaseUrl}/rest/v1/negative_comment_alerts`
-    + '?select=id,comment_id,post_url,comment_text,slack_channel_id,slack_ts'
+    + '?select=id,comment_id,post_url,comment_text,category,slack_channel_id,slack_ts'
     + '&source=eq.tiktok_ads&review_decision=is.null&comment_id=not.is.null&order=id.asc';
   const res = await fetchImpl(url, { headers: supabaseHeaders(config) });
   if (!res.ok) throw new Error(`Supabase read failed (${res.status})`);
-  return res.json();
+  return withoutUndecidedHumanReview(await res.json());
+}
+
+// '타 브랜드 언급' 카드는 사람이 [숨김]을 눌러야 숨긴다(12-21 사용자 결정). 일괄 숨김·복구에서도 미결이면 뺀다.
+export function withoutUndecidedHumanReview(rows) {
+  return (Array.isArray(rows) ? rows : []).filter((row) => !(
+    isHumanReviewOnlyCategory(row?.category) && !String(row?.review_decision || '').trim()
+  ));
 }
 
 export async function loadAllTikTokAlerts(config, fetchImpl = fetch) {
   const url = `${config.supabaseUrl}/rest/v1/negative_comment_alerts`
-    + '?select=id,comment_id,post_url,comment_text,slack_channel_id,slack_ts,review_decision,reviewed_by,reviewed_at'
+    + '?select=id,comment_id,post_url,comment_text,category,slack_channel_id,slack_ts,review_decision,reviewed_by,reviewed_at'
     + '&source=eq.tiktok_ads&comment_id=not.is.null&order=id.asc';
   const res = await fetchImpl(url, { headers: supabaseHeaders(config) });
   if (!res.ok) throw new Error(`Supabase audit read failed (${res.status})`);
-  return res.json();
+  return withoutUndecidedHumanReview(await res.json());
 }
 
 // 링크로 지정된 부모 스레드의 답글만 scope로 사용한다. 서로 다른 플랫폼 카드가 섞인

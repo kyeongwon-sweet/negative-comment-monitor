@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { classifyCommentsHybrid } from '../src/hybrid-classify.js';
 import { classifyCommentsLLM } from '../src/llm.js';
 import { suppressLowConfidenceOwnerRisks } from '../src/youtube-owner-risk.js';
+import { isHumanReviewOnlyCategory } from '../src/human-review-category.js';
 
 export const EVAL_TARGET = Object.freeze({
   platform: 'youtube',
@@ -33,9 +34,17 @@ export function evalConfig(env = process.env) {
   };
 }
 
+// 'review' = 봇이 숨기지 않고 사람이 정하는 카드(광고 경로의 '타 브랜드 언급', 12-21).
 function verdict(result) {
   if (!result) return 'none';
+  if (result.alert === true && (result.humanReviewOnly === true || isHumanReviewOnlyCategory(result.category))) return 'review';
   return result.alert === true ? 'hide' : 'keep';
+}
+
+// 사람이 '유지'한 댓글이 사람 판단 카드가 되는 건 봇이 숨기지 않으므로 일치로 본다.
+// 사람이 '숨김'한 댓글이 사람 판단 카드로 바뀌면 봇이 안 숨기게 된 것이라 불일치다.
+export function verdictMatches(expect, got) {
+  return got === expect || (expect === 'keep' && got === 'review');
 }
 
 // adPath=true: 소유채널에 올린 유튜브 광고 경로(인지광고+소유 플래그)로 같은 판정을 재본다.
@@ -61,7 +70,7 @@ export async function runOwnedPolicyEval(cases, config, classifier = classifyCom
     weak: verdict(weak[index]),
     strong: verdict(strong[index]),
   }));
-  const mismatches = rows.filter((row) => row.got !== row.expect);
+  const mismatches = rows.filter((row) => !verdictMatches(row.expect, row.got));
   return { rows, mismatches, stats };
 }
 
@@ -77,7 +86,7 @@ async function main() {
   if (adPath) console.log('[owned-policy-eval] path=youtube-ad (인지광고+소유채널)');
   console.log(`[owned-policy-eval] weak=${config.geminiModel} strong=${config.ownedBrandEscalationModel} cases=${rows.length}`);
   for (const row of rows) {
-    const mark = row.got === row.expect ? 'ok  ' : 'MISS';
+    const mark = verdictMatches(row.expect, row.got) ? 'ok  ' : 'MISS';
     console.log(`${mark} ${row.id} expect=${row.expect} got=${row.got} engine=${row.engine} category=${row.category} weak=${row.weak} strong=${row.strong}`);
   }
   console.log(`[owned-policy-eval] match=${rows.length - mismatches.length}/${rows.length} escalationChecked=${stats.ownedEscalationChecked || 0} escalated=${stats.ownedEscalatedAlerts || 0} escalationSkipped=${stats.ownedEscalationSkipped || 0}`);

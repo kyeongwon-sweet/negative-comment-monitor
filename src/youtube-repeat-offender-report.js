@@ -10,6 +10,7 @@ import { loadSlackAssignees } from './config.js';
 import { assigneeForTarget, productGroup, productLabel } from './slack.js';
 import { kstDateKey } from './schedule.js';
 import { ensureDailyThread } from './threads.js';
+import { isHumanReviewOnlyCategory } from './human-review-category.js';
 
 const HUMAN_KEEP_DECISIONS = new Set(['false_positive', 'ignore', 'approve', 'unhide']);
 // 이미 작성자 차단(밴)된 알림은 리포트에서 제외한다. 자동숨김('hidden')은 여전히
@@ -71,8 +72,14 @@ export function loadYouTubeRepeatOffenderConfig(env = process.env) {
   };
 }
 
+// 사람 판단 카드('타 브랜드 언급')는 사람이 숨기기로 정한 것만 악플 이력으로 센다(12-21).
+const HUMAN_REVIEW_COUNTED_DECISIONS = new Set(['hide', 'hidden', 'complete']);
+
 export function isNegativeAlertForOffenderReport(alert) {
-  return !OFFENDER_REPORT_EXCLUDED_DECISIONS.has(clean(alert?.review_decision).toLowerCase());
+  const decision = clean(alert?.review_decision).toLowerCase();
+  if (OFFENDER_REPORT_EXCLUDED_DECISIONS.has(decision)) return false;
+  if (isHumanReviewOnlyCategory(alert?.category)) return HUMAN_REVIEW_COUNTED_DECISIONS.has(decision);
+  return true;
 }
 
 export function buildRepeatOffenderCandidates(alerts, options = {}) {
