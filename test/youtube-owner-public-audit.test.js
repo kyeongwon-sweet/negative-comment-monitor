@@ -255,3 +255,58 @@ test('봇이 숨겼던 댓글이 다시 공개되면 담당 스레드에 링크�
   assert.equal(drySummary.hiddenRepublishedNotified, 0);
   assert.equal(dry.calls.cards.length, 0, 'dry-run은 게시하지 않는다');
 });
+
+test('재감사 효율화(12-21): 같은 정책이면 판정을 다시 하지 않는다 — 1차만 끝난 댓글은 다음 회차에 승격만, 승격까지 끝나면 건너뜀', async () => {
+  const cache = new Map();
+  const wrap = (fetchImpl) => async (url, init = {}) => {
+    const u = decodeURIComponent(String(url));
+    if (!u.includes('comment_classification_cache')) return fetchImpl(url, init);
+    if (init.method === 'POST') {
+      for (const row of JSON.parse(init.body)) cache.set(`${row.fingerprint}|${row.classifier_hash}`, row);
+      return { ok: true, status: 201, json: async () => null, text: async () => '' };
+    }
+    const fps = u.match(/fingerprint=in\.\((.*)\)/)?.[1].split(',').map((v) => v.replace(/"/g, '')) || [];
+    const hash = u.match(/classifier_hash=eq\.([^&]*)/)?.[1];
+    const rows = [...cache.values()].filter((r) => fps.includes(r.fingerprint) && (!hash || r.classifier_hash === hash));
+    return { ok: true, status: 200, json: async () => rows, text: async () => '' };
+  };
+  const calls = [];
+  const makeClassifier = (escalationOk) => async (items, cfg) => {
+    const strong = cfg.geminiQuotaClass === 'escalation';
+    calls.push({ strong, n: items.length });
+    if (strong && !escalationOk) return null;
+    return items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' }));
+  };
+  const t = Date.parse('2026-12-21T02:00:00Z');
+
+  const r1 = world();
+  const s1 = await runPublicAudit(BASE, wrap(r1.fetchImpl), t, makeClassifier(false), NO_ADS);
+  assert.ok(calls.some((c) => !c.strong), '1회차는 1차 판정');
+  assert.equal(s1.auditCached, 0);
+  assert.ok(s1.auditVerdictsStored > 0, '1차 결과를 남긴다');
+
+  // 카드가 올라간 댓글은 알림행이 생겨 다음 회차엔 '이미 판정'으로 빠진다(실운영과 같게).
+  const carded = r1.calls.rows.flat().map((row) => row.comment_id).filter(Boolean);
+  assert.ok(carded.length > 0);
+  calls.length = 0;
+  const r2 = world({ alerted: carded });
+  const s2 = await runPublicAudit(BASE, wrap(r2.fetchImpl), t, makeClassifier(true), NO_ADS);
+  assert.equal(calls.filter((c) => !c.strong).length, 0, '2회차는 1차 LLM을 다시 부르지 않는다');
+  assert.ok(calls.some((c) => c.strong), '2회차는 승격만 한다');
+  assert.ok(s2.auditPresetReused > 0);
+
+  calls.length = 0;
+  const r3 = world({ alerted: carded });
+  const s3 = await runPublicAudit(BASE, wrap(r3.fetchImpl), t, makeClassifier(true), NO_ADS);
+  assert.equal(calls.length, 0, '3회차는 판정 호출 없음');
+  assert.ok(s3.auditCached > 0);
+  assert.equal(s3.reviewed, 0);
+
+  // 드라이런은 기록을 남기지 않는다.
+  const before = cache.size;
+  cache.clear();
+  const d = world();
+  await runPublicAudit({ ...BASE, publicAuditDryRun: true }, wrap(d.fetchImpl), t, makeClassifier(false), NO_ADS);
+  assert.equal(cache.size, 0);
+  assert.ok(before > 0);
+});

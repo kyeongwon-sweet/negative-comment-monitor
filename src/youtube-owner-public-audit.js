@@ -21,7 +21,8 @@ import { ownerThreadRoute } from './youtube-owner-channel-run.js';
 import { classifyTargetsBatched, isLlmDeferred } from './hybrid-classify.js';
 import { suppressLowConfidenceOwnerRisks } from './youtube-owner-risk.js';
 import { commentFingerprint, loadSeenFingerprints } from './dedup.js';
-import { computeClassifierHash } from './cache.js';
+import { classificationCacheFingerprint, computeClassifierHash, lookupCache, storeCache } from './cache.js';
+import { createHash } from 'node:crypto';
 import { ensureDailyThread } from './threads.js';
 import { kstDateKey } from './schedule.js';
 import { sendAlert } from './slack.js';
@@ -311,6 +312,46 @@ async function loadOpenAuditCardIds(config, fetchImpl) {
   return ids;
 }
 
+// 재감사 판정 기록은 운영 분류 캐시와 지문 공간을 분리한다(15분 감시의 이월 캐시에 섞이지 않게).
+// final=이 정책으로 판정 끝(다음 회차 건너뜀), pending=1차만 끝(다음 회차 강한 모델 승격만).
+function auditKey(target, comment) {
+  return classificationCacheFingerprint(target, comment);
+}
+function auditFingerprint(kind, key) {
+  return createHash('sha256').update(`owner-public-audit-${kind}-v1|${key}`).digest('hex');
+}
+
+export async function loadAuditVerdicts(config, entries, classifierHash, fetchImpl = fetch) {
+  const final = new Set();
+  const pending = new Map();
+  if (!classifierHash) return { final, pending };
+  const items = [];
+  for (const entry of entries) {
+    for (const comment of entry.comments) {
+      const key = auditKey(entry.target, comment);
+      items.push({ index: `final|${key}`, fingerprint: auditFingerprint('final', key) });
+      items.push({ index: `pending|${key}`, fingerprint: auditFingerprint('pending', key) });
+    }
+  }
+  // 정확히 같은 정책(해시)의 기록만 쓴다 — 이월하면 '새 정책으로 다시 본다'는 재감사 목적이 깨진다.
+  const hits = await lookupCache({ ...config, classificationCacheCarryForward: false }, items, classifierHash, fetchImpl);
+  for (const [index, hit] of hits) {
+    const [kind, key] = String(index).split('|');
+    if (kind === 'final') final.add(key);
+    else pending.set(key, { alert: hit.alert === true, category: hit.category, reason: hit.reason, priority: hit.priority });
+  }
+  for (const key of final) pending.delete(key);
+  return { final, pending };
+}
+
+export async function storeAuditVerdicts(config, rows, classifierHash, fetchImpl = fetch) {
+  if (!classifierHash || !rows.length) return 0;
+  return storeCache(config, rows.map((row) => ({
+    fingerprint: auditFingerprint(row.kind, auditKey(row.target, row.comment)),
+    result: row.result,
+  })), classifierHash, fetchImpl);
+}
+
 export function publicAuditClassifyConfig(config) {
   const shared = Math.max(1, Math.floor(Number(config.geminiEscalationRollingRequestBudget || 200)));
   const percent = Math.max(1, Math.min(100, Number(config.publicAuditEscalationBudgetPercent || 60)));
@@ -440,24 +481,52 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
     summary.alreadyJudged += entry.comments.length - comments.length;
     if (comments.length) fresh.push({ target: entry.target, comments });
   }
-  summary.reviewed = fresh.reduce((sum, e) => sum + e.comments.length, 0);
-  if (!fresh.length) return summary;
+  let classifierHash = null;
+  try { classifierHash = computeClassifierHash(config); } catch { classifierHash = null; }
+
+  // 12-21 효율화: 재감사가 판정을 저장하지 않아 매 회차 공개 댓글 전부(12-20 3,432개)를 1차 LLM부터 다시 돌리고,
+  // 강한 모델이 본 150개 결과도 버려 밀린 판정이 영영 줄지 않았다. 같은 정책(분류기 해시)·같은 본문이면
+  // 판정은 한 번이면 된다 → 재감사 전용 기록에 남겨 다음 회차엔 건너뛴다. 정책이 바뀌면 해시가 달라져 다시 본다.
+  const auditCache = await loadAuditVerdicts(config, fresh, classifierHash, fetchImpl);
+  summary.auditCached = 0;
+  summary.auditPresetReused = 0;
+  const toJudge = [];
+  for (const entry of fresh) {
+    const comments = [];
+    for (const comment of entry.comments) {
+      const key = auditKey(entry.target, comment);
+      if (auditCache.final.has(key)) { summary.auditCached += 1; continue; }
+      const preset = auditCache.pending.get(key);
+      if (preset) summary.auditPresetReused += 1;
+      comments.push(preset ? { ...comment, auditPresetResult: preset } : comment);
+    }
+    if (comments.length) toJudge.push({ target: entry.target, comments });
+  }
+  summary.reviewed = toJudge.reduce((sum, e) => sum + e.comments.length, 0);
+  if (!toJudge.length) return summary;
 
   const llmStats = {};
   const risksPerEntry = await classifyTargetsBatched(
-    fresh, publicAuditClassifyConfig(config), classifier, llmStats, fetchImpl,
+    toJudge, publicAuditClassifyConfig(config), classifier, llmStats, fetchImpl,
   );
-  let classifierHash = null;
-  try { classifierHash = computeClassifierHash(config); } catch { classifierHash = null; }
   const flagged = [];
-  fresh.forEach(({ target, comments }, e) => {
+  const verdictRows = [];
+  toJudge.forEach(({ target, comments }, e) => {
     const risks = risksPerEntry[e] || [];
     summary.deferred += risks.filter((risk) => isLlmDeferred(risk)).length;
     const gated = suppressLowConfidenceOwnerRisks(target, comments, risks);
     gated.forEach((risk, i) => {
-      if (risk?.alert === true) flagged.push({ target, comment: { ...comments[i], risk } });
+      const { auditPresetResult, ...clean } = comments[i];
+      if (risk?.alert === true) { flagged.push({ target, comment: { ...clean, risk } }); return; }
+      const raw = risks[i];
+      if (!raw || isLlmDeferred(raw)) return; // 보류는 다음 회차에 다시 판정
+      // 1차 LLM만 보고 강한 모델 승격이 예산에 밀린 소유 댓글 → 1차 결과만 남겨 다음 회차엔 승격만 한다.
+      const pending = raw.engine === 'llm' && raw.alert !== true && raw.ownedEscalationReviewed !== true
+        && target?.ownedChannelBrandHostilityScope === true;
+      verdictRows.push({ kind: pending ? 'pending' : 'final', target, comment: clean, result: raw });
     });
   });
+  if (!config.publicAuditDryRun) summary.auditVerdictsStored = await storeAuditVerdicts(config, verdictRows, classifierHash, fetchImpl);
   summary.flagged = flagged.length;
   for (const item of flagged) {
     const route = ownerThreadRoute(item.target, config.slackAssignees);

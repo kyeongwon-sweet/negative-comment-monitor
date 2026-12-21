@@ -682,7 +682,8 @@ test('11-12 공개 재감사 재발방지: 강한 모델 묶음 하나가 실패
         : { alert: false, category: '정상댓글', reason: '', priority: 'normal' }));
     }
     strongCalls += 1;
-    if (items[0].text === texts[25].text) return null; // 2번째 묶음(25~49)은 재시도도 실패
+    // 12-21부터 1차 부정(0·20·40)이 맨 앞 묶음으로 간다. 부정이 없는 25개 묶음(2번째)은 재시도도 실패.
+    if (items.length === 25 && !items.some((item) => item.text.startsWith('애매한'))) return null;
     return items.map(() => ({ alert: false, category: '정상댓글', reason: '', priority: 'normal' }));
   };
   const stats = {};
@@ -698,9 +699,9 @@ test('11-12 공개 재감사 재발방지: 강한 모델 묶음 하나가 실패
   assert.equal(stats.ownedEscalationChecked, 35, '성공 묶음 결과는 살린다');
   assert.equal(stats.ownedEscalationRetriedGroups, 1);
   assert.equal(stats.ownedEscalationRecoveredGroups || 0, 0);
-  // 실패 묶음 안의 약한 부정(40)만 보류, 성공 묶음의 약한 부정(0, 20)은 강한 모델 판정 반영.
-  assert.equal(stats.llmDeferredComments, 1);
-  assert.equal(risks[40].engine, 'llm-deferred');
+  // 실패 묶음엔 1차 정상만 있어 보류는 없고, 약한 부정(0·20·40)은 먼저 보낸 덕에 모두 강한 모델 판정 반영.
+  assert.equal(stats.llmDeferredComments || 0, 0);
+  assert.equal(risks[40].ownedEscalationReviewed, true);
   assert.equal(risks[0].ownedEscalationReviewed, true);
   assert.equal(risks[20].ownedEscalationReviewed, true);
 });
@@ -857,4 +858,37 @@ test('2026-10-28 사람 판정 회귀: 유행 부정·광고 재탕 냉소는 �
   const texts = ['그래서 이거 누가 먹음?', '이런거 특: 나만 모름', '복붙해서 나오것네', '언제쩍이냐', '허니버터만하겠냐?', '이게 뭔데', '처음 보는데 맛있어 보여요'];
   const risks = await classifyCommentsHybrid(texts.map((text) => ({ text })), target, { anthropicKey: 'key' }, normalLlm);
   assert.deepEqual(risks.map((r) => r.engine === 'keyword-hard-owned'), [true, true, true, true, true, false, false]);
+});
+
+test('12-21: 승격 예산이 모자랄 때를 대비해 1차 부정(게이트가 막을 것)을 1차 정상보다 먼저 강한 모델로 보낸다', async () => {
+  const { classifyTargetsBatched } = await import('../src/hybrid-classify.js');
+  const target = { platform: 'youtube', postKey: 'yt:v1', url: 'https://www.youtube.com/watch?v=v1', ownedChannelBrandHostilityScope: true, fullContextReview: true, bypassClassificationCache: true };
+  const comments = [
+    { id: 'n1', platform: 'youtube', text: '맛있겠다' },
+    { id: 'n2', platform: 'youtube', text: '오늘 날씨 좋네' },
+    { id: 'w1', platform: 'youtube', text: '광고 또 나오네' },
+  ];
+  const strongOrder = [];
+  const classifier = async (items, cfg) => {
+    if (cfg.geminiQuotaClass === 'escalation') { strongOrder.push(...items.map((i) => i.id)); return items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' })); }
+    return items.map((i) => (i.id === 'w1' ? { alert: true, category: '광고 피로', reason: 'x', priority: 'normal' } : { alert: false, category: '정상', reason: '', priority: 'normal' }));
+  };
+  await classifyTargetsBatched([{ target, comments }], { geminiKey: 'k', ownedBrandEscalationModel: 'gemini-x' }, classifier, {});
+  assert.ok(strongOrder.length >= 2);
+  assert.equal(strongOrder[0], 'w1');
+});
+
+test('12-21: auditPresetResult가 있는 댓글은 1차 LLM 없이 바로 승격 대상이 된다', async () => {
+  const { classifyTargetsBatched } = await import('../src/hybrid-classify.js');
+  const target = { platform: 'youtube', postKey: 'yt:v1', url: 'https://www.youtube.com/watch?v=v1', ownedChannelBrandHostilityScope: true, fullContextReview: true, bypassClassificationCache: true };
+  const comments = [{ id: 'p1', platform: 'youtube', text: '그냥 그래', auditPresetResult: { alert: false, category: '정상', reason: '', priority: 'normal' } }];
+  const seen = [];
+  const classifier = async (items, cfg) => { seen.push({ strong: cfg.geminiQuotaClass === 'escalation', keys: items.map((i) => Object.keys(i).includes('auditPresetResult') && i.auditPresetResult !== undefined) }); return items.map(() => ({ alert: true, category: '브랜드 적대/조롱', reason: 'y', priority: 'high' })); };
+  const stats = {};
+  const [out] = await classifyTargetsBatched([{ target, comments }], { geminiKey: 'k', ownedBrandEscalationModel: 'gemini-x' }, classifier, stats);
+  assert.equal(seen.filter((s) => !s.strong).length, 0);
+  assert.equal(seen.filter((s) => s.strong).length, 1);
+  assert.equal(seen[0].keys[0], false, '프롬프트로 이전 결과를 넘기지 않는다');
+  assert.equal(out[0].engine, 'llm-strong-owned');
+  assert.equal(stats.auditPresetReused, 1);
 });

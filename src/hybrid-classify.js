@@ -114,7 +114,14 @@ async function prepareLocal(comments, target, config, stats, fetchImpl) {
     if (carriedFromHash && fingerprint) carryForward.push({ fingerprint, result: hit });
   }
   if (stats && carryForward.length) stats.cacheCarriedForward = (stats.cacheCarriedForward || 0) + carryForward.length;
-  const missIndexes = reviewIndexes.filter((index) => !cacheHits.has(index));
+  // 12-21 재감사 효율화: 지난 회차 1차 판정을 이미 받았지만 강한 모델 승격만 예산에 밀린 댓글은
+  // 1차 LLM을 다시 부르지 않고 그 결과를 이 회차 LLM 결과처럼 써서 바로 승격 대상으로 보낸다.
+  const presetIndexes = reviewIndexes.filter((index) => !cacheHits.has(index) && comments[index]?.auditPresetResult);
+  for (const index of presetIndexes) {
+    out[index] = { ...comments[index].auditPresetResult, entity: { matched: true }, engine: 'llm', auditPreset: true };
+  }
+  if (stats && presetIndexes.length) stats.auditPresetReused = (stats.auditPresetReused || 0) + presetIndexes.length;
+  const missIndexes = reviewIndexes.filter((index) => !cacheHits.has(index) && !comments[index]?.auditPresetResult);
   if (stats) {
     stats.cacheHits = (stats.cacheHits || 0) + cacheHits.size;
     stats.cacheMiss = (stats.cacheMiss || 0) + missIndexes.length;
@@ -290,6 +297,9 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
       stats.ownedEscalationSkipped = (stats.ownedEscalationSkipped || 0) + escRefs.length;
       stats.ownedEscalationSkipReason = escalationModel ? 'escalation_key_missing' : 'escalation_model_unset';
     }
+    // 12-21: 예산이 모자라면 앞 묶음만 승격된다. 1차가 '부정'이라 했는데 소유 게이트가 막을 댓글(실제 부정일
+    // 가능성이 큼)을 먼저 보내고, 1차 '정상' 구제는 그 뒤로 둔다(순서만 바꿈, 대상은 같음).
+    escRefs.sort((x, y) => Number(prepared[y.entry].out[y.index]?.alert === true) - Number(prepared[x.entry].out[x.index]?.alert === true));
     if (escRefs.length && escalationKeyReady) {
       const strongConfig = escalationIsAnthropic
         ? { ...config, llmProvider: 'anthropic', geminiKey: '', anthropicModel: escalationModel }
@@ -303,6 +313,7 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
         try {
           const result = await llmClassifier(refs.map((r) => ({
             ...r.comment,
+            auditPresetResult: undefined,
             // 1차와 같은 지면 정책으로 판정한다(인지광고=엄격 [인지광고], 소유=[소유채널]). 소유 강제 시
             // Meta·TikTok 광고 댓글이 소유채널 정책으로 판정된다.
             ownedChannelBrandHostilityScope: entries[r.entry]?.target?.ownedChannelBrandHostilityScope === true,
