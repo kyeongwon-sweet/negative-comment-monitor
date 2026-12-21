@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   HUMAN_REVIEWER_ACTORS,
+  OWNED_CHANNEL_CATEGORY,
   buildExemplarPayload,
   curate,
+  curateWithOwnedShare,
   humanLabeledRows,
   isHumanReviewer,
+  loadGoldenTexts,
   loadLabeled,
 } from '../scripts/refresh-classifier-exemplars.mjs';
 
@@ -205,7 +211,7 @@ test('loadLabeled: 처리자·id까지 읽고 id로 동률을 끊어 1,000행 �
   assert.equal(urls.length, 2);
   const first = new URL(urls[0]);
   assert.deepEqual(first.searchParams.get('select').split(',').sort(),
-    ['category', 'comment_text', 'id', 'review_decision', 'reviewed_at', 'reviewed_by']);
+    ['category', 'channel_category', 'comment_text', 'id', 'review_decision', 'reviewed_at', 'reviewed_by']);
   assert.equal(first.searchParams.get('order'), 'reviewed_at.desc,id.desc');
   assert.equal(first.searchParams.get('review_decision'), 'in.(hidden,complete)');
   assert.equal(new URL(urls[1]).searchParams.get('offset'), '1000');
@@ -271,4 +277,73 @@ test('계약: 예시 자동 교체는 12-21부터 멈춤 — 예약 실행이 �
     text,
     /npm run refresh:classifier-exemplars -- \$\{\{ github\.event_name == 'workflow_dispatch' && !inputs\.apply && '--dry-run' \|\| '' \}\}/,
   );
+});
+
+test('평가셋 누수 방지: 골든 문항과 같거나 서로 품는 댓글은 예시에서 빠진다(짧은 문장은 똑같을 때만)', () => {
+  const golden = ['이거 중국산 아니에요? 원산지 좀', '광고네'];
+  const row = (id, text) => ({ id, category: 'c', comment_text: text, reviewed_by: HUMAN, reviewed_at: '2026-12-20T00:00:00Z' });
+  const negatives = [
+    row(1, '이거 중국산 아니에요? 원산지 좀'), // 같음 → 제외
+    row(2, '  이거  중국산 아니에요?  원산지 좀 알려줘요 '), // 골든을 통째로 품음 → 제외
+    row(3, '중국산 아니에요?'), // 8자 이상이 골든에 통째로 들어감 → 제외
+    row(4, '광고네요 진짜'), // 짧은 골든(3자)은 똑같을 때만 뺀다 → 남음
+    row(5, '광고네'), // 같음 → 제외
+    row(6, '맛있어 보여요'), // 무관 → 남음
+  ];
+  const normals = [row(11, '정상 하나'), row(12, '정상 둘'), row(13, '정상 셋')];
+  const stats = {};
+  const payload = buildExemplarPayload(normals, negatives, { cap: 10, excludeTexts: golden, stats });
+  assert.deepEqual(payload.negative, ['광고네요 진짜', '맛있어 보여요']);
+  assert.equal(stats.goldenExcludedNegative, 4);
+  assert.equal(stats.goldenExcludedNormal, 0);
+});
+
+test('부정 예시: 소유 유튜브 몫을 먼저 채우고, 한쪽이 모자라면 다른 쪽으로 메운다(묶음 사이 중복 제거)', () => {
+  const row = (id, text, channel) => ({ id, category: `c${id % 3}`, channel_category: channel, comment_text: text });
+  const owned = (n) => Array.from({ length: n }, (_, i) => row(100 + i, `소유 부정 ${i}`, OWNED_CHANNEL_CATEGORY));
+  const other = (n) => Array.from({ length: n }, (_, i) => row(500 + i, `틱톡 부정 ${i}`, '바이럴 (배너)'));
+  const ownedCount = (texts) => texts.filter((text) => text.startsWith('소유')).length;
+  const stats = {};
+  const half = curateWithOwnedShare([...owned(20), ...other(20)], 10, 0.5, stats);
+  assert.equal(half.length, 10);
+  assert.equal(ownedCount(half), 5);
+  assert.equal(stats.ownedNegativeCandidates, 5);
+  assert.equal(ownedCount(curateWithOwnedShare([...owned(20), ...other(20)], 10, 0.8)), 8);
+  const scarceOwned = curateWithOwnedShare([...owned(2), ...other(20)], 10, 0.5);
+  assert.deepEqual([scarceOwned.length, ownedCount(scarceOwned)], [10, 2]);
+  const scarceOther = curateWithOwnedShare([...owned(20), ...other(3)], 10, 0.5);
+  assert.deepEqual([scarceOther.length, ownedCount(scarceOther)], [10, 7]);
+  const dup = curateWithOwnedShare([
+    row(1, '같은 글', OWNED_CHANNEL_CATEGORY),
+    row(2, '같은 글', '위성채널'),
+    row(3, '다른 글', '위성채널'),
+  ], 10, 0.5);
+  assert.deepEqual(dup, ['같은 글', '다른 글']);
+});
+
+test('buildExemplarPayload: 정상 예시는 채널 몫 없이 그대로 고르고, 부정만 소유 유튜브 몫을 둔다', () => {
+  // 소유 정상은 더 오래된 판정이라, 몫을 강제하지 않으면 최신순 라운드로빈에서 뽑히지 않는다(몫을 강제하면 뽑힌다).
+  const mk = (id, text, channel, at = '2026-12-20T00:00:00Z') => ({ id, category: `c${id % 4}`, channel_category: channel, comment_text: text, reviewed_by: HUMAN, reviewed_at: at });
+  const normals = [
+    ...Array.from({ length: 12 }, (_, i) => mk(1000 + i, `협찬 정상 ${i}`, '협찬 (인플루언서)')),
+    ...Array.from({ length: 5 }, (_, i) => mk(2000 + i, `소유 정상 ${i}`, OWNED_CHANNEL_CATEGORY, '2026-12-01T00:00:00Z')),
+  ];
+  const negatives = [
+    ...Array.from({ length: 12 }, (_, i) => mk(3000 + i, `틱톡 부정 ${i}`, '바이럴 (배너)')),
+    ...Array.from({ length: 12 }, (_, i) => mk(4000 + i, `소유 부정 ${i}`, OWNED_CHANNEL_CATEGORY)),
+  ];
+  const payload = buildExemplarPayload(normals, negatives, { cap: 10, ownedNegativeShare: 0.8 });
+  assert.equal(payload.negative.filter((text) => text.startsWith('소유')).length, 8);
+  // 정상 쪽은 몫을 강제하지 않는다(최신·카테고리 라운드로빈 그대로).
+  assert.equal(payload.normal.filter((text) => text.startsWith('소유')).length, 0);
+  assert.deepEqual(payload.normal, curate(humanLabeledRows(normals), 10));
+});
+
+test('loadGoldenTexts: 실제 골든셋 문항을 읽고, 비어 있으면 조용히 넘어가지 않고 실패한다', () => {
+  const texts = loadGoldenTexts();
+  assert.ok(texts.length >= 60, `golden texts ${texts.length}`);
+  const dir = mkdtempSync(join(tmpdir(), 'golden-'));
+  const empty = join(dir, 'golden.json');
+  writeFileSync(empty, JSON.stringify({ cases: [] }));
+  assert.throws(() => loadGoldenTexts(pathToFileURL(empty)), /골든셋이 비어/);
 });

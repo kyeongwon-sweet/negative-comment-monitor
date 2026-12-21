@@ -20,6 +20,17 @@
 // 제외 예: *-auto-hide·youtube-owner-pending-auto-hide(봇 자동숨김), owner-public-audit(재감사),
 // codex-/claude-…(일괄 차단·숨김 도구, 일회성 수기 문자열), auto:comment_gone(댓글 소멸 자동완료).
 // 새 '사람' 경로를 만들면 HUMAN_REVIEWER_ACTORS에 명시적으로 추가하고 테스트를 늘린다.
+//
+// ⭐ 부정 예시의 채널 구성(2026-12-21). 사람 판정 부정은 틱톡·인스타(바이럴 배너·위성) 위주라 그냥 고르면
+// 소유 유튜브가 25개 중 2개뿐이었다. 그 셋을 운영 모델로 owned-policy-eval에 돌리니 소유채널 경로가
+// 55/69 → 49/69로 나빠졌다(그때 라이브 셋은 봇이 숨긴 소유 유튜브 부정 20개). 소유 유튜브는 채널 전용
+// 엄격 정책이 있고 댓글량도 커서, 부정 예시의 ownedNegativeShare만큼을 소유 유튜브 사람 판정으로 먼저
+// 채운다(모자라면 다른 채널로, 다른 채널이 모자라면 소유 유튜브로 메운다). 정상 예시는 문제가 없어 그대로다.
+//
+// ⭐ 평가셋 누수 방지(2026-12-21). owned-policy-eval 골든셋(test/fixtures/owned-channel-policy-golden.json)의
+// 부정 문항 대부분이 바로 이 사람 판정에서 왔다. 그대로 예시에 넣으면 모델이 답을 보고 시험을 치는 셈이라
+// 검사가 무의미해진다. 골든 문항과 같은(또는 한쪽이 다른 쪽을 품는) 댓글은 예시 후보에서 뺀다.
+// 골든셋을 못 읽으면 조용히 넘어가지 않고 실패한다.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +46,36 @@ export const HUMAN_REVIEWER_ACTORS = new Set(['slack-owner-oauth']);
 export function isHumanReviewer(reviewedBy) {
   const actor = clean(reviewedBy);
   return SLACK_USER_ID.test(actor) || HUMAN_REVIEWER_ACTORS.has(actor);
+}
+
+export const OWNED_CHANNEL_CATEGORY = '소유 YouTube';
+export const DEFAULT_OWNED_NEGATIVE_SHARE = 0.5;
+const GOLDEN_URL = new URL('../test/fixtures/owned-channel-policy-golden.json', import.meta.url);
+
+function normText(text) {
+  return clean(text).normalize('NFC').replace(/\s+/g, ' ').toLowerCase();
+}
+
+// 같은 댓글이거나, 8자 이상인 한쪽이 다른 쪽에 통째로 들어 있으면 겹친다고 본다.
+export function overlapsAny(text, excludeNorms) {
+  const t = normText(text);
+  if (!t) return false;
+  return excludeNorms.some((g) => g && (g === t || (t.length >= 8 && g.includes(t)) || (g.length >= 8 && t.includes(g))));
+}
+
+export function loadGoldenTexts(url = GOLDEN_URL) {
+  const raw = JSON.parse(readFileSync(url, 'utf8'));
+  const texts = (Array.isArray(raw?.cases) ? raw.cases : []).map((item) => clean(item?.text)).filter(Boolean);
+  if (!texts.length) throw new Error('owned-policy-eval 골든셋이 비어 있어 평가셋 누수 방지를 할 수 없다');
+  return texts;
+}
+
+function isOwnedChannel(row) {
+  return clean(row?.channel_category) === OWNED_CHANNEL_CATEGORY;
+}
+
+function curatedKey(row) {
+  return clean(row?.comment_text).replace(/\s+/g, ' ').slice(0, 70).toLowerCase();
 }
 
 function envFrom(text) {
@@ -93,6 +134,25 @@ export function curate(rows, cap) {
   return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+// 부정 예시용: 소유 유튜브 몫(round(cap×share))을 먼저 고르고 나머지를 다른 채널에서 고른다.
+// 다른 채널이 모자라면 소유 유튜브로 더 채운다(소유가 모자라면 다른 채널이 그만큼 더 가져간다).
+// 묶음 안에서는 curate(카테고리 라운드로빈·중복 제거)를 그대로 쓰고, 묶음 사이 중복도 뺀다.
+export function curateWithOwnedShare(rows, cap, share, stats = null) {
+  const owned = rows.filter(isOwnedChannel);
+  const other = rows.filter((row) => !isOwnedChannel(row));
+  const quota = Math.max(0, Math.min(cap, Math.round(cap * (Number(share) || 0))));
+  const pick = (ownedCap) => {
+    const ownedPicked = curate(owned, ownedCap);
+    const taken = new Set(ownedPicked.map((text) => text.toLowerCase()));
+    const otherPicked = curate(other.filter((row) => !taken.has(curatedKey(row))), cap - ownedPicked.length);
+    return [ownedPicked, otherPicked];
+  };
+  let [ownedPicked, otherPicked] = pick(quota);
+  if (ownedPicked.length + otherPicked.length < cap) [ownedPicked, otherPicked] = pick(cap - otherPicked.length);
+  if (stats) stats.ownedNegativeCandidates = ownedPicked.length;
+  return [...ownedPicked, ...otherPicked].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 function exemplarVersion(normal, negative) {
   return createHash('sha256')
     .update(JSON.stringify({ normal, negative }))
@@ -127,9 +187,20 @@ export function buildExemplarPayload(normalRows, negativeRows, {
   lookbackDays = 120,
   generatedAt = kstDateKey(Date.now()),
   previous = null,
+  ownedNegativeShare = DEFAULT_OWNED_NEGATIVE_SHARE,
+  excludeTexts = [],
+  stats = null,
 } = {}) {
-  const normalCandidates = curate(humanLabeledRows(normalRows), cap);
-  const negativeCandidates = curate(humanLabeledRows(negativeRows), cap);
+  const excludeNorms = excludeTexts.map(normText).filter(Boolean);
+  const usable = (rows) => humanLabeledRows(rows).filter((row) => !overlapsAny(row?.comment_text, excludeNorms));
+  const normalUsable = usable(normalRows);
+  const negativeUsable = usable(negativeRows);
+  if (stats) {
+    stats.goldenExcludedNormal = humanLabeledRows(normalRows).length - normalUsable.length;
+    stats.goldenExcludedNegative = humanLabeledRows(negativeRows).length - negativeUsable.length;
+  }
+  const normalCandidates = curate(normalUsable, cap);
+  const negativeCandidates = curateWithOwnedShare(negativeUsable, cap, ownedNegativeShare, stats);
   // 정상·부정 균형은 권고가 아니라 불변식이다. 한쪽 표본이 적으면 많은 쪽도
   // 같은 수로 줄여, 오탐 완화 예시가 부정 recall을 압도하지 않게 한다.
   const balancedCount = Math.min(normalCandidates.length, negativeCandidates.length);
@@ -155,7 +226,7 @@ export async function loadLabeled(env, decisions, sinceIso, fetchImpl = fetch) {
   const rows = [];
   for (let offset = 0; ; offset += 1000) {
     const url = `${base}/rest/v1/negative_comment_alerts`
-      + '?select=id,category,comment_text,review_decision,reviewed_by,reviewed_at'
+      + '?select=id,category,channel_category,comment_text,review_decision,reviewed_by,reviewed_at'
       + `&review_decision=in.(${decisions.join(',')})`
       + `&reviewed_at=gte.${encodeURIComponent(sinceIso)}`
       // id로 동률을 끊어야 offset 페이지가 결정적이다(같은 reviewed_at 행이 수백 개).
@@ -181,7 +252,9 @@ async function main() {
   const outPath = fileURLToPath(new URL('../src/classifier-exemplars.json', import.meta.url));
   let previous = null;
   try { previous = JSON.parse(readFileSync(outPath, 'utf8')); } catch { /* first snapshot */ }
-  const payload = buildExemplarPayload(normalRows, negativeRows, { cap, lookbackDays, previous });
+  const excludeTexts = loadGoldenTexts();
+  const stats = {};
+  const payload = buildExemplarPayload(normalRows, negativeRows, { cap, lookbackDays, previous, excludeTexts, stats });
   if (!dryRun) writeFileSync(outPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   console.log(JSON.stringify({
     dryRun,
@@ -189,6 +262,10 @@ async function main() {
     negativeCandidates: negativeRows.length,
     humanNormalCandidates: humanLabeledRows(normalRows).length,
     humanNegativeCandidates: humanLabeledRows(negativeRows).length,
+    goldenTexts: excludeTexts.length,
+    goldenExcludedNormal: stats.goldenExcludedNormal,
+    goldenExcludedNegative: stats.goldenExcludedNegative,
+    ownedNegativeCandidates: stats.ownedNegativeCandidates,
     normal: payload.normal.length,
     negative: payload.negative.length,
     changed: clean(previous?.version) !== payload.version,
