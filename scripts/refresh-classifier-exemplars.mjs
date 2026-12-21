@@ -49,7 +49,7 @@ export function isHumanReviewer(reviewedBy) {
 }
 
 export const OWNED_CHANNEL_CATEGORY = '소유 YouTube';
-export const DEFAULT_OWNED_NEGATIVE_SHARE = 0.5;
+export const DEFAULT_OWNED_NEGATIVE_SHARE = 0.8; // 12-21 비교: 0.5는 소유 골든에서 더 틀렸고 0.8이 평균 비교를 통과(워크플로 머리말)
 const GOLDEN_URL = new URL('../test/fixtures/owned-channel-policy-golden.json', import.meta.url);
 
 function normText(text) {

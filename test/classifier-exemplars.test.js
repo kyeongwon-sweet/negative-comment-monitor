@@ -14,6 +14,7 @@ import {
   isHumanReviewer,
   loadGoldenTexts,
   loadLabeled,
+  overlapsAny,
 } from '../scripts/refresh-classifier-exemplars.mjs';
 
 test('curate: 중복 제거 + 카테고리 라운드로빈 다양성 + cap 준수', () => {
@@ -346,4 +347,10 @@ test('loadGoldenTexts: 실제 골든셋 문항을 읽고, 비어 있으면 조�
   const empty = join(dir, 'golden.json');
   writeFileSync(empty, JSON.stringify({ cases: [] }));
   assert.throws(() => loadGoldenTexts(pathToFileURL(empty)), /골든셋이 비어/);
+});
+
+test('계약: 운영 예시 파일에는 골든셋 문항이 없다(평가셋 누수 방지 — 있으면 owned-policy-eval이 외운 답을 잰다)', () => {
+  const raw = JSON.parse(readFileSync(new URL('../src/classifier-exemplars.json', import.meta.url), 'utf8'));
+  const golden = loadGoldenTexts().map((text) => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase());
+  for (const text of [...raw.normal, ...raw.negative]) assert.equal(overlapsAny(text, golden), false, text);
 });
