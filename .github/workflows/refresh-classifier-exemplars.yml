@@ -9,9 +9,10 @@ on:
         default: '120'
   schedule:
     # 매주 월 02:47 KST(17:47 UTC 일). 정각(UTC0) 드롭 구간을 피한다.
-    # 내부 DB 라벨([무시]=정상 / 숨김·차단=부정)에서 균형 예시셋을 뽑아
-    # src/classifier-exemplars.json을 갱신·커밋한다. 파일이 바뀌면 classifier_hash가
-    # 달라져 다음 회차부터 새 예시로 분류가 보정된다(사람 개입 없음).
+    # 내부 DB 라벨 중 '사람' 판정([무시]=정상 / 숨김·완료·차단=부정, 처리자가 Slack 사용자
+    # 또는 slack-owner-oauth)만으로 균형 예시셋을 뽑아 src/classifier-exemplars.json을
+    # 갱신·커밋한다. 봇 자동숨김은 제외(자기강화 방지, 규칙은 스크립트 머리말).
+    # 파일이 바뀌면 classifier_hash가 달라져 다음 회차부터 새 예시로 분류가 보정된다.
     - cron: '47 17 * * 0'
 
 concurrency:

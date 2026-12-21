@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { buildExemplarPayload, curate } from '../scripts/refresh-classifier-exemplars.mjs';
+import { readdirSync, readFileSync } from 'node:fs';
+import {
+  HUMAN_REVIEWER_ACTORS,
+  buildExemplarPayload,
+  curate,
+  humanLabeledRows,
+  isHumanReviewer,
+  loadLabeled,
+} from '../scripts/refresh-classifier-exemplars.mjs';
 
 test('curate: 중복 제거 + 카테고리 라운드로빈 다양성 + cap 준수', () => {
   const rows = [
@@ -39,15 +46,18 @@ test('classifier-exemplars.json은 유효한 균형 셋(정상·부정 둘 다 �
   assert.equal(ex.normal.length, ex.negative.length);
 });
 
+// 가짜 Slack 사용자 ID(실제 사람 ID를 테스트에 박지 않는다).
+const HUMAN = 'U0TESTUSER1';
+
 test('buildExemplarPayload: 적은 라벨 쪽에 맞춰 정상·부정을 정확히 균형화한다', () => {
   const normalRows = [
-    { category: '정상', comment_text: '정상 하나' },
-    { category: '정상', comment_text: '정상 둘' },
+    { category: '정상', comment_text: '정상 하나', reviewed_by: HUMAN },
+    { category: '정상', comment_text: '정상 둘', reviewed_by: HUMAN },
   ];
   const negativeRows = [
-    { category: '부정', comment_text: '부정 하나' },
-    { category: '부정', comment_text: '부정 둘' },
-    { category: '부정', comment_text: '부정 셋' },
+    { category: '부정', comment_text: '부정 하나', reviewed_by: HUMAN },
+    { category: '부정', comment_text: '부정 둘', reviewed_by: HUMAN },
+    { category: '부정', comment_text: '부정 셋', reviewed_by: HUMAN },
   ];
   const out = buildExemplarPayload(normalRows, negativeRows, { cap: 25, generatedAt: '2026-09-11' });
   assert.equal(out.normal.length, 2);
@@ -56,15 +66,193 @@ test('buildExemplarPayload: 적은 라벨 쪽에 맞춰 정상·부정을 정확
 });
 
 test('buildExemplarPayload: 예시가 같으면 생성일·버전을 보존하고 내용 변경 때만 버전이 바뀐다', () => {
-  const normal = [{ category: '정상', comment_text: '좋은 댓글' }];
-  const negative = [{ category: '부정', comment_text: '나쁜 댓글' }];
+  const normal = [{ category: '정상', comment_text: '좋은 댓글', reviewed_by: HUMAN }];
+  const negative = [{ category: '부정', comment_text: '나쁜 댓글', reviewed_by: HUMAN }];
   const first = buildExemplarPayload(normal, negative, { generatedAt: '2026-09-10' });
   const same = buildExemplarPayload(normal, negative, { generatedAt: '2026-09-11', previous: first });
   assert.equal(same.version, first.version);
   assert.equal(same.generatedAt, '2026-09-10');
-  const changed = buildExemplarPayload(normal, [{ category: '부정', comment_text: '더 나쁜 댓글' }], {
+  const changed = buildExemplarPayload(normal, [{ category: '부정', comment_text: '더 나쁜 댓글', reviewed_by: HUMAN }], {
     generatedAt: '2026-09-11', previous: first,
   });
   assert.notEqual(changed.version, first.version);
   assert.equal(changed.generatedAt, '2026-09-11');
+});
+
+// ── 사람 판정만 예시로(2026-12-21): 봇 자동숨김을 다시 배우는 자기강화 루프 차단 ──
+
+// 2026-08-23~12-21 DB에서 실제로 보인 '사람 아님' 처리자 값 전부(+ 코드상 봇 이름, 섞인 사람 ID는 가짜로).
+const NON_HUMAN_ACTORS = [
+  'youtube-auto-hide-owner-oauth',
+  'youtube-owner-channel-auto-hide',
+  'meta_ads-auto-hide',
+  'youtube-owner-pending-auto-hide',
+  'claude-repeat-offender-bulk-ban',
+  'tiktok_ads-auto-hide',
+  'claude-studio-hidden-user',
+  'claude-verified-hidden',
+  'youtube-organic-satellite-auto-hide',
+  'codex-repeat-offender-bulk-ban',
+  'user-approved-bulk-hide-20261103',
+  'claude-repeat-offender-ban-backfill',
+  'claude-session (approved by U0FAKEID42)',
+  'claude-account-terminated-by-google',
+  'claude:studio-hidden-user',
+  'codex-studio-delete',
+  'claude:manual-restore',
+  'claude:manual-keep',
+  'claude:otherperson-relax',
+  'owner-public-audit',
+  'auto:comment_gone',
+  'codex-bulk-owner-oauth',
+  'youtube-owner-hide-unverified',
+  'codex-single-tiktok-hide',
+  'bulk-tiktok-hide',
+  'codex-repeat-offender-ban',
+];
+
+test('isHumanReviewer: Slack 사용자 ID와 확인된 사람 경로(slack-owner-oauth)만 허용한다', () => {
+  for (const actor of [HUMAN, 'U0FAKEID42', 'W0FAKEID43', ' U0FAKEID44 ', 'slack-owner-oauth']) {
+    assert.equal(isHumanReviewer(actor), true, actor);
+  }
+  for (const actor of [...NON_HUMAN_ACTORS, null, undefined, '', 'u0fakeid42', 'U12345', 'B0FAKEBOT1', 'slack-owner-oauth-bot']) {
+    assert.equal(isHumanReviewer(actor), false, String(actor));
+  }
+});
+
+test('12-21 재현: 최근 봇 자동숨김이 아무리 많고 최신이어도 예시는 사람 판정에서만 나온다', () => {
+  const botNegatives = Array.from({ length: 351 }, (_, i) => ({
+    id: 900000 + i,
+    category: i % 2 ? '브랜드 적대/조롱' : '광고/바이럴 의심',
+    comment_text: `봇 자동숨김 옛 댓글 ${i}`,
+    review_decision: 'hidden',
+    reviewed_by: 'youtube-auto-hide-owner-oauth',
+    reviewed_at: '2026-12-21T02:05:00Z',
+  }));
+  const humanNegatives = [
+    { id: 10, category: '제품 불만', comment_text: '사람이 완료한 부정', review_decision: 'complete', reviewed_by: HUMAN, reviewed_at: '2026-10-01T00:00:00Z' },
+    { id: 11, category: '브랜드 적대/조롱', comment_text: '사람이 숨긴 부정', review_decision: 'hidden', reviewed_by: 'slack-owner-oauth', reviewed_at: '2026-10-02T00:00:00Z' },
+  ];
+  const normalRows = [
+    { id: 20, category: '브랜드 적대/조롱', comment_text: '사람이 무시한 정상 하나', review_decision: 'false_positive', reviewed_by: HUMAN, reviewed_at: '2026-11-01T00:00:00Z' },
+    { id: 21, category: '제품 불만', comment_text: '사람이 무시한 정상 둘', review_decision: 'false_positive', reviewed_by: HUMAN, reviewed_at: '2026-11-02T00:00:00Z' },
+    { id: 22, category: '제품 불만', comment_text: '세션이 기록한 정상', review_decision: 'false_positive', reviewed_by: 'claude:manual-keep', reviewed_at: '2026-12-01T00:00:00Z' },
+  ];
+  const out = buildExemplarPayload(normalRows, [...botNegatives, ...humanNegatives], { cap: 25, generatedAt: '2026-12-21' });
+  assert.deepEqual(out.negative, ['사람이 숨긴 부정', '사람이 완료한 부정']);
+  assert.deepEqual(out.normal, ['사람이 무시한 정상 둘', '사람이 무시한 정상 하나']);
+  assert.equal(out.normal.length, out.negative.length);
+});
+
+test('사람 판정이 한쪽에만 있으면 균형 불변식대로 둘 다 비운다(llm.js는 이때 예시를 주입하지 않음)', () => {
+  const normalRows = [{ id: 1, category: '정상', comment_text: '사람 정상', reviewed_by: HUMAN, reviewed_at: '2026-12-01T00:00:00Z' }];
+  const negativeRows = [{ id: 2, category: '부정', comment_text: '봇 부정', reviewed_by: 'meta_ads-auto-hide', reviewed_at: '2026-12-02T00:00:00Z' }];
+  const out = buildExemplarPayload(normalRows, negativeRows, { generatedAt: '2026-12-21' });
+  assert.deepEqual(out.normal, []);
+  assert.deepEqual(out.negative, []);
+});
+
+test('humanLabeledRows: 최신 판정 우선, 같은 시각은 id 내림차순으로 고정(입력 순서와 무관)', () => {
+  const rows = [
+    { id: 5, comment_text: 'a', reviewed_by: HUMAN, reviewed_at: '2026-12-01T00:00:00Z' },
+    { id: 9, comment_text: 'b', reviewed_by: HUMAN, reviewed_at: '2026-12-01T00:00:00Z' },
+    { id: 7, comment_text: 'c', reviewed_by: HUMAN, reviewed_at: '2026-12-03T00:00:00Z' },
+    { id: 8, comment_text: 'bot', reviewed_by: 'youtube-owner-channel-auto-hide', reviewed_at: '2026-12-04T00:00:00Z' },
+    { id: 6, comment_text: 'd', reviewed_by: HUMAN, reviewed_at: null },
+  ];
+  const ids = (list) => humanLabeledRows(list).map((row) => row.id);
+  assert.deepEqual(ids(rows), [7, 9, 5, 6]);
+  assert.deepEqual(ids([...rows].reverse()), [7, 9, 5, 6]);
+});
+
+test('buildExemplarPayload: 같은 행을 순서만 섞어 넣어도 같은 예시·버전(동률 시각에서도 결정적)', () => {
+  const tie = '2026-12-21T02:05:00Z';
+  const makeRows = (prefix) => Array.from({ length: 40 }, (_, i) => ({
+    id: 1000 + i,
+    category: ['광고/바이럴 의심', '제품 불만', '브랜드 적대/조롱'][i % 3],
+    comment_text: `${prefix} ${i}`,
+    reviewed_by: HUMAN,
+    reviewed_at: i < 30 ? tie : '2026-12-01T00:00:00Z',
+  }));
+  const normal = makeRows('정상');
+  const negative = makeRows('부정');
+  const shuffle = (list) => list.map((row, i) => [((i * 7919) % 97), row]).sort((a, b) => a[0] - b[0]).map(([, row]) => row);
+  const first = buildExemplarPayload(normal, negative, { cap: 10, generatedAt: '2026-12-21' });
+  const second = buildExemplarPayload(shuffle(normal), shuffle(negative).reverse(), { cap: 10, generatedAt: '2026-12-21' });
+  assert.equal(first.normal.length, 10);
+  assert.deepEqual(second, first);
+});
+
+test('buildExemplarPayload: 생성일 기본값은 KST 날짜다(05:47 KST 실행이 UTC로 전날 찍히던 것)', (t) => {
+  // Date 전체(생성자+Date.now)를 고정한다. Date.now만 바꾸면 `new Date()` 기반 UTC 구현이
+  // 실제 시계 덕에 우연히 통과할 수 있다(실제로 그랬다).
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-20T20:47:21Z') }); // = 2026-12-21 05:47 KST
+  const rows = [{ id: 1, category: 'x', comment_text: '예시 하나', reviewed_by: HUMAN, reviewed_at: '2026-12-20T00:00:00Z' }];
+  assert.equal(buildExemplarPayload(rows, rows).generatedAt, '2026-12-21');
+});
+
+test('loadLabeled: 처리자·id까지 읽고 id로 동률을 끊어 1,000행 너머까지 페이지를 넘긴다', async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(String(url));
+    const offset = Number(new URL(url).searchParams.get('offset'));
+    const size = offset === 0 ? 1000 : 3;
+    return { ok: true, json: async () => Array.from({ length: size }, (_, i) => ({ id: offset + i })) };
+  };
+  const env = { SUPABASE_URL: 'https://example.supabase.co/', SUPABASE_SERVICE_ROLE_KEY: 'test-key' };
+  const rows = await loadLabeled(env, ['hidden', 'complete'], '2026-08-23T00:00:00.000Z', fetchImpl);
+  assert.equal(rows.length, 1003);
+  assert.equal(urls.length, 2);
+  const first = new URL(urls[0]);
+  assert.deepEqual(first.searchParams.get('select').split(',').sort(),
+    ['category', 'comment_text', 'id', 'review_decision', 'reviewed_at', 'reviewed_by']);
+  assert.equal(first.searchParams.get('order'), 'reviewed_at.desc,id.desc');
+  assert.equal(first.searchParams.get('review_decision'), 'in.(hidden,complete)');
+  assert.equal(new URL(urls[1]).searchParams.get('offset'), '1000');
+});
+
+// 처리자 이름 계약: 'slack-owner-oauth'가 사람 판정이라는 전제는 이 워크플로가 사람만 실행할 때만 참이다.
+function workflowText(name) {
+  return readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+}
+
+function workflowActors(text) {
+  return [...text.matchAll(/^\s*([A-Z0-9_]*_ACTOR):\s*(.+?)\s*$/gm)]
+    .map((m) => m[2].replace(/^['"]|['"]$/g, ''));
+}
+
+test('계약: 유튜브 단건 숨김 워크플로는 사람만 실행(예약 없음)하고 그 처리자 이름이 사람 허용값이다', () => {
+  const text = workflowText('youtube-owner-comment-hide.yml');
+  assert.match(text, /workflow_dispatch:/);
+  assert.doesNotMatch(text, /^\s*(schedule|workflow_run|push|pull_request):/m);
+  const actors = workflowActors(text);
+  assert.deepEqual(actors, ['slack-owner-oauth']);
+  assert.ok(actors.every((actor) => HUMAN_REVIEWER_ACTORS.has(actor)));
+});
+
+test('계약: 다른 모든 워크플로의 처리자 이름(*_ACTOR)은 사람 판정으로 세지 않는다', () => {
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  const seen = [];
+  for (const name of readdirSync(dir).filter((f) => f.endsWith('.yml') && f !== 'youtube-owner-comment-hide.yml')) {
+    for (const actor of workflowActors(workflowText(name))) {
+      seen.push(`${name}:${actor}`);
+      assert.equal(isHumanReviewer(actor), false, `${name}: ${actor}`);
+    }
+  }
+  assert.ok(seen.length >= 4, `expected bot actors in workflows, saw ${seen.join(', ')}`);
+});
+
+test('계약: src의 봇 처리자 기본값은 사람 허용 이름(slack-owner-oauth 등)을 재사용하지 않는다', () => {
+  const dir = new URL('../src/', import.meta.url);
+  const literals = [];
+  for (const name of readdirSync(dir).filter((f) => f.endsWith('.js'))) {
+    const text = readFileSync(new URL(name, dir), 'utf8');
+    for (const m of text.matchAll(/(?:\bactor:\s*|_ACTOR\s*\|\|\s*|reviewed_by:\s*|_ACTOR\s*=\s*)'([^']+)'/g)) {
+      literals.push([name, m[1]]);
+    }
+  }
+  assert.ok(literals.length >= 8, `expected actor literals in src, saw ${literals.length}`);
+  for (const [name, actor] of literals) {
+    assert.equal(HUMAN_REVIEWER_ACTORS.has(actor), false, `${name}: ${actor}`);
+  }
 });
