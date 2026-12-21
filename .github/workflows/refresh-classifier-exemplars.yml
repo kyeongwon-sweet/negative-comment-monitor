@@ -1,5 +1,17 @@
 name: Refresh classifier exemplars
 
+# 내부 DB 라벨 중 '사람' 판정([무시]=정상 / 숨김·완료·차단=부정, 처리자가 Slack 사용자
+# 또는 slack-owner-oauth)만으로 균형 예시셋을 뽑아 src/classifier-exemplars.json을
+# 갱신·커밋한다. 봇 자동숨김은 제외(자기강화 방지, 규칙은 스크립트 머리말).
+# 파일이 바뀌면 classifier_hash가 달라져 다음 회차부터 새 예시로 분류가 보정된다.
+#
+# ⏸️ 2026-12-21부터 매주 자동 교체(예약 실행)를 멈췄다. 지금 예시(12-21 05:47 KST 생성)를 그대로 쓴다.
+# 이유: 사람 판정만으로 고른 새 예시를 운영 모델로 owned-policy-eval에 돌리니 소유채널 경로가
+# 55/69 → 49/69로 나빠졌다(고친 문항 0, 새로 틀린 문항 6). 광고 경로는 63/69로 같았다.
+# 새 예시의 부정 25개 중 소유 유튜브는 2개뿐이었다(틱톡·인스타 위주). 지금 예시는 20개다.
+# 다시 켜는 조건: 고르는 방식을 고친 뒤 같은 날 지금 셋과 새 셋을 owned-policy-eval로 비교해
+# 나빠지지 않았을 때 아래 schedule을 되살리고 test/classifier-exemplars.test.js의 중단 계약을 고친다.
+# 수동 실행은 기본이 점검(--dry-run: 개수만 출력, 파일 쓰기·커밋 없음)이고 apply를 켜야 실제로 바뀐다.
 on:
   workflow_dispatch:
     inputs:
@@ -7,13 +19,14 @@ on:
         description: Days of human labels to draw few-shot exemplars from
         required: false
         default: '120'
-  schedule:
-    # 매주 월 02:47 KST(17:47 UTC 일). 정각(UTC0) 드롭 구간을 피한다.
-    # 내부 DB 라벨 중 '사람' 판정([무시]=정상 / 숨김·완료·차단=부정, 처리자가 Slack 사용자
-    # 또는 slack-owner-oauth)만으로 균형 예시셋을 뽑아 src/classifier-exemplars.json을
-    # 갱신·커밋한다. 봇 자동숨김은 제외(자기강화 방지, 규칙은 스크립트 머리말).
-    # 파일이 바뀌면 classifier_hash가 달라져 다음 회차부터 새 예시로 분류가 보정된다.
-    - cron: '47 17 * * 0'
+      apply:
+        description: '예시 파일을 실제로 바꾸고 커밋한다(끄면 개수만 보는 점검). 12-21부터 보류 중 — owned-policy-eval에서 지금 셋보다 나쁘지 않음을 확인한 뒤에만 켤 것'
+        required: false
+        type: boolean
+        default: false
+  # ⏸️ 12-21 중단(위 머리말). 되살릴 때: 매주 월 02:47 KST(17:47 UTC 일), 정각(UTC0) 드롭 구간 회피.
+  # schedule:
+  #   - cron: '47 17 * * 0'
 
 concurrency:
   group: refresh-classifier-exemplars
@@ -32,7 +45,8 @@ jobs:
           node-version: 20
       - run: npm install --ignore-scripts
       - name: Rebuild few-shot exemplars from DB labels
-        run: npm run refresh:classifier-exemplars
+        # 수동 실행은 apply를 켰을 때만 파일을 쓴다(기본=점검). 예약 실행은(되살리면) 그대로 쓴다.
+        run: npm run refresh:classifier-exemplars -- ${{ github.event_name == 'workflow_dispatch' && !inputs.apply && '--dry-run' || '' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

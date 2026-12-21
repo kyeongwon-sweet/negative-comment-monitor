@@ -256,3 +256,19 @@ test('계약: src의 봇 처리자 기본값은 사람 허용 이름(slack-owner
     assert.equal(HUMAN_REVIEWER_ACTORS.has(actor), false, `${name}: ${actor}`);
   }
 });
+
+test('계약: 예시 자동 교체는 12-21부터 멈춤 — 예약 실행이 없고, 수동 실행은 apply를 켜야만 파일을 쓴다', () => {
+  // 사람 판정만 고른 셋이 owned-policy-eval 소유 경로에서 55→49로 나빠져 보류했다(워크플로 머리말 참고).
+  // 다시 켤 때는 같은 날 지금 셋과 새 셋을 owned-policy-eval로 비교해 나빠지지 않음을 확인한 뒤 이 테스트를 고친다.
+  const text = workflowText('refresh-classifier-exemplars.yml').replace(/\r\n/g, '\n');
+  assert.doesNotMatch(text, /^\s*(schedule|workflow_run|push):/m);
+  assert.match(text, /^\s*workflow_dispatch:/m);
+  const apply = text.match(/^\s*apply:\n((?:[ \t]+.*\n)+)/m);
+  assert.ok(apply, '수동 실행에 apply 입력이 있어야 한다');
+  assert.match(apply[1], /^\s+type: boolean$/m);
+  assert.match(apply[1], /^\s+default: false$/m);
+  assert.match(
+    text,
+    /npm run refresh:classifier-exemplars -- \$\{\{ github\.event_name == 'workflow_dispatch' && !inputs\.apply && '--dry-run' \|\| '' \}\}/,
+  );
+});
