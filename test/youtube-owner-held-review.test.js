@@ -390,3 +390,29 @@ test('승인 봇 주기: 새 칸이면 평소대로 돌고, 칸 키는 시각 �
   assert.deepEqual(w.calls.publish, ['good']);
   assert.deepEqual(w.slots, [`held-review-slot:60:${Math.floor(now / 3600000)}`]);
 });
+
+test('12-21 재발방지: 명백한 악플(clear_negative)은 보류로 두고 슬랙 안내 없이 원장만 남긴다 — 애매한 건만 사람에게 알림', async () => {
+  const base = fakeWorld();
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('generativelanguage')) {
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '[{"i":0,"approve":true,"clear_negative":false,"reason":""},{"i":1,"approve":false,"clear_negative":true,"reason":"출연자 조롱"}]' }] } }] }) };
+    }
+    return base.fetchImpl(url, init);
+  };
+  const summary = await runHeldReview(BASE, fetchImpl, Date.parse('2026-10-29T05:00:00Z'));
+  assert.deepEqual(base.calls.publish, ['good']);
+  assert.equal(summary.channels[0].kept, 1);
+  assert.equal(summary.channels[0].keptSilently, 1);
+  assert.equal(base.calls.slack.length, 0, '명백한 악플만 있으면 안내 없음');
+  assert.ok(base.calls.ledger.includes('held-review:meh'), '다시 판정하지 않게 원장은 남긴다');
+  assert.deepEqual(summary.errors, []);
+});
+
+test('12-21: 하드넷 확정 표현은 clearNegative, 링크·모델 누락은 애매(사람 확인)', () => {
+  const out = decideApprovals(
+    [{ text: '광고 좀 그만해라 진짜' }, { text: '여기 보세요 www.spam.com' }, { text: '음..' }],
+    [{ approve: false, clearNegative: false }, { approve: true }, undefined],
+  );
+  assert.equal(out[1].clearNegative, undefined);
+  assert.notEqual(out[2].clearNegative, true);
+});

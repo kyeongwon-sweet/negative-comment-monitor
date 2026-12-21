@@ -188,8 +188,8 @@ const APPROVE_SCHEMA = {
   type: 'array',
   items: {
     type: 'object',
-    properties: { i: { type: 'integer' }, approve: { type: 'boolean' }, reason: { type: 'string' } },
-    required: ['i', 'approve', 'reason'],
+    properties: { i: { type: 'integer' }, approve: { type: 'boolean' }, clear_negative: { type: 'boolean' }, reason: { type: 'string' } },
+    required: ['i', 'approve', 'clear_negative', 'reason'],
     additionalProperties: false,
   },
 };
@@ -198,7 +198,8 @@ export function buildApprovePrompt(comments) {
   return APPROVE_PROMPT_HEAD
     + '\n댓글 목록:\n'
     + comments.map((c, i) => `${i}. ${String(c.text || '').slice(0, 300).replace(/\n/g, ' ')}`).join('\n')
-    + '\n\nJSON 배열로만 답하세요: [{"i":번호,"approve":true|false,"reason":"공개 안 하면 한줄 이유(공개면 빈 문자열)"}]';
+    + '\n\nclear_negative: 공개 금지 중에서도 누가 봐도 명백한 악플·욕설·조롱·비하·불만이면 true. 애매하거나 판단이 어려운 말, 링크, 내용 불분명은 false(사람이 보고 공개할 수도 있음). 공개(approve=true)면 항상 false.'
+    + '\n\nJSON 배열로만 답하세요: [{"i":번호,"approve":true|false,"clear_negative":true|false,"reason":"공개 안 하면 한줄 이유(공개면 빈 문자열)"}]';
 }
 
 function approvalModels(config) {
@@ -288,7 +289,7 @@ export async function judgeApprovals(config, comments, fetchImpl = fetch, now = 
     for (let i = 0; i < chunk.length; i += 1) {
       const row = byIndex.get(i);
       // 누락 응답은 공개하지 않는다(보류 유지). 보류 쪽 실패는 안전하다.
-      out.push({ approve: row?.approve === true, reason: String(row?.reason || (row ? '' : '응답 누락')) });
+      out.push({ approve: row?.approve === true, clearNegative: row?.approve !== true && row?.clear_negative === true, reason: String(row?.reason || (row ? '' : '응답 누락')) });
     }
   }
   return out;
@@ -332,16 +333,17 @@ export async function gateApprovalsWithClassifier(config, channelId, decided, fe
     else if (isLlmDeferred(risk)) blocked.set(c.id, '부정 분류 판정 보류(공개 보류)');
     else if (risk.alert === true) blocked.set(c.id, `부정 분류기: ${risk.category || '부정'}`);
   }));
-  return decided.map((c) => (blocked.has(c.id) ? { ...c, approve: false, reason: blocked.get(c.id) } : c));
+  // 공개 후보였다가 막힌 건 '애매'로 본다(모델은 괜찮다 했으니 사람이 볼 가치가 있다).
+  return decided.map((c) => (blocked.has(c.id) ? { ...c, approve: false, clearNegative: false, reason: blocked.get(c.id) } : c));
 }
 
 // 하드넷(확정 부정 표현)·링크가 걸리면 모델이 공개라 해도 보류.
 export function decideApprovals(comments, verdicts) {
   return comments.map((comment, index) => {
-    if (matchesOwnedHardHostility(comment.text)) return { ...comment, approve: false, reason: '부정 확정 표현' };
+    if (matchesOwnedHardHostility(comment.text)) return { ...comment, approve: false, clearNegative: true, reason: '부정 확정 표현' };
     if (LINK_PATTERN.test(String(comment.text || ''))) return { ...comment, approve: false, reason: '링크 포함(스팸 가능)' };
     const v = verdicts[index] || { approve: false, reason: '판정 없음' };
-    return { ...comment, approve: v.approve === true, reason: v.reason };
+    return { ...comment, approve: v.approve === true, clearNegative: v.approve !== true && v.clearNegative === true, reason: v.reason };
   });
 }
 
@@ -417,7 +419,7 @@ async function loadVideoTitles(config, videoIds, fetchImpl) {
 export function heldDigestText(label, kept) {
   const lines = kept.slice(0, 40).map((c) => `• <https://www.youtube.com/watch?v=${c.videoId}&lc=${c.id}|${c.videoId}> ${c.author} — ${String(c.text).replace(/\s+/g, ' ').slice(0, 160)}${c.reason ? ` _(${c.reason})_` : ''}`);
   const more = kept.length > 40 ? `\n…외 ${kept.length - 40}건` : '';
-  return `🔒 *[${label}] 소유채널 보류 댓글 ${kept.length}건* — 봇이 공개하지 않고 보류로 둠(부정·애매).\n`
+  return `🔒 *[${label}] 소유채널 보류 댓글 ${kept.length}건* — 봇이 공개하지 않고 보류로 둠(애매해서 사람 확인 필요).\n`
     + `공개할 댓글만 YouTube Studio › 댓글 › '검토를 위해 보류됨'에서 승인하세요. 그대로 두면 계속 비공개입니다.\n`
     + lines.join('\n') + more;
 }
@@ -537,7 +539,11 @@ export async function runHeldReview(config, fetchImpl = fetch, now = Date.now(),
       row.unverified = result.unverified.length;
       row.publishFailed = result.failed.length;
       // 보류 유지 건은 알림이 나간 뒤에만 원장에 남긴다(알림 실패 시 다음 회차 재판정·재알림).
-      if (kept.length) await postDigest(config, kept, now, fetchImpl);
+      // 12-21 재발방지: 명백한 악플은 보류로 두는 게 정답이라 사람이 할 일이 없다('영정사진인줄' 안내를 사람이
+      // 지움). 슬랙엔 사람이 보고 공개할 수도 있는 '애매' 건만 올리고, 명백한 악플은 숫자만 남긴다(계속 비공개).
+      const toNotify = kept.filter((c) => c.clearNegative !== true);
+      row.keptSilently = kept.length - toNotify.length;
+      if (toNotify.length) await postDigest(config, toNotify, now, fetchImpl);
       await recordProcessed(config, kept.map((c) => c.id), kstDate, fetchImpl);
       row.kept = kept.length;
       // setModerationStatus가 204를 반환한 건은 YouTube가 공개 요청을 접수한 것이다. 직후
