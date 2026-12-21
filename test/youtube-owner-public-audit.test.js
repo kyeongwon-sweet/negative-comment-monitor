@@ -372,3 +372,14 @@ test('12-21 재발방지: 회차당 판정 개수 상한 — 넘치는 댓글은
   assert.ok(summary.auditJudgeDeferred >= 1);
   assert.equal(calls.filter((c) => !c.strong).reduce((n, c) => n + c.n, 0), 1, '1차 판정도 상한만큼만');
 });
+
+test('12-21 재발방지: 판정 마감이 지나면 새 LLM 호출을 멈추고 지금까지 결과를 저장한다 — 마감 보류는 장애로 세지 않는다', async () => {
+  const calls = [];
+  const classifier = async (items, cfg) => { calls.push(cfg.geminiQuotaClass === 'escalation'); return items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' })); };
+  const w = world();
+  // 마감을 이미 지난 상태로 시작(분=아주 작게) → LLM 호출 없음, 보류는 다음 회차.
+  const summary = await runPublicAudit({ ...BASE, publicAuditJudgeDeadlineMinutes: 1e-9 }, w.fetchImpl, Date.parse('2026-12-21T02:00:00Z'), classifier, NO_ADS);
+  assert.equal(calls.length, 0);
+  assert.ok(summary.deadlineDeferred > 0);
+  assert.ok(!summary.errors.some((e) => e.includes('판정 보류')), summary.errors.join(' | '));
+});

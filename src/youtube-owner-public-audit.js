@@ -45,6 +45,8 @@ export function loadPublicAuditConfig(env = process.env, now = Date.now()) {
     publicAuditEscalationBudgetPercent: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_ESCALATION_BUDGET_PERCENT || 60))),
     publicAuditStaleRecheckMax: Math.max(0, Number(env.PUBLIC_AUDIT_STALE_RECHECK_MAX || 400)),
     publicAuditMaxJudgePerRun: Math.max(1, Number(env.PUBLIC_AUDIT_MAX_JUDGE_PER_RUN || 1200)),
+    // 워크플로 제한 30분 중 판정에 쓸 시간(시작부터). 남은 시간에 카드·저장을 마친다.
+    publicAuditJudgeDeadlineMinutes: Math.max(1, Number(env.PUBLIC_AUDIT_JUDGE_DEADLINE_MINUTES || 20)),
     publicAuditMaxCards: Math.max(1, Math.min(200, Number(env.PUBLIC_AUDIT_MAX_CARDS || 30))),
     publicAuditMaxPages: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_MAX_PAGES || 30))),
     publicAuditMaxReplyPages: Math.max(1, Math.min(20, Number(env.PUBLIC_AUDIT_MAX_REPLY_PAGES || 5))),
@@ -364,6 +366,7 @@ export function publicAuditClassifyConfig(config) {
 }
 
 export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now(), classifier = undefined, options = {}) {
+  const startedAt = Date.now();
   const summary = {
     dryRun: config.publicAuditDryRun, channels: [], videos: 0, publicComments: 0, alreadyJudged: 0,
     reviewed: 0, flagged: 0, deferred: 0, cardsPosted: 0, cardsCapped: 0,
@@ -541,9 +544,11 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   if (!toJudge.length) return summary;
 
   const llmStats = {};
-  const risksPerEntry = await classifyTargetsBatched(
-    toJudge, publicAuditClassifyConfig(config), classifier, llmStats, fetchImpl,
-  );
+  const deadlineMinutes = Number(config.publicAuditJudgeDeadlineMinutes || 0);
+  const classifyConfig = { ...publicAuditClassifyConfig(config), ...(deadlineMinutes > 0 ? { classifyDeadlineAt: startedAt + deadlineMinutes * 60_000 } : {}) };
+  console.error(`[owner-public-audit:stage] judge start comments=${summary.reviewed} cached=${summary.auditCached} preset=${summary.auditPresetReused} deferred_by_cap=${summary.auditJudgeDeferred} elapsed_s=${Math.round((Date.now() - startedAt) / 1000)}`);
+  const risksPerEntry = await classifyTargetsBatched(toJudge, classifyConfig, classifier, llmStats, fetchImpl);
+  console.error(`[owner-public-audit:stage] judge done elapsed_s=${Math.round((Date.now() - startedAt) / 1000)} deadline_skipped=${(llmStats.deadlineSkippedComments || 0) + (llmStats.deadlineSkippedEscalations || 0)}`);
   const flagged = [];
   const verdictRows = [];
   toJudge.forEach(({ target, comments }, e) => {
@@ -574,7 +579,17 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
     const key = `${route.scopeKey}${route.assignee ? '' : '(담당자없음)'}`;
     summary.flaggedByProduct[key] = (summary.flaggedByProduct[key] || 0) + 1;
   }
-  recordDeferredClassification(summary, llmStats);
+  // 마감으로 미룬 건(다음 회차 재판정)은 장애가 아니라 예정된 보류다. 그만큼 빼고 나머지만 장애 판정에 넘긴다.
+  const deadlineDeferred = Math.min(summary.deferred, Number(llmStats.deadlineDeferredComments || 0));
+  summary.deadlineDeferred = deadlineDeferred;
+  if (deadlineDeferred) {
+    const check = { ...summary, deferred: summary.deferred - deadlineDeferred, errors: summary.errors };
+    recordDeferredClassification(check, { ...llmStats, llmDeferredComments: Number(llmStats.llmDeferredComments || 0) - deadlineDeferred });
+    if (check.budgetDeferred) { summary.budgetDeferred = check.budgetDeferred; summary.deferredReason = check.deferredReason; }
+    summary.retryDeferred = summary.deferred;
+  } else {
+    recordDeferredClassification(summary, llmStats);
+  }
   // 보류 원인(1차 LLM 실패 vs 강한 모델 승격 실패 vs 예산)을 로그에서 구분할 수 있게 숫자·사유 코드만 남긴다(공개 레포: 본문 없음).
   summary.llm = Object.fromEntries(Object.entries(llmStats).filter(([, v]) => typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 60)));
 

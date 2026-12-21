@@ -224,8 +224,21 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
     deferUnresolved(flat);
     return prepared.map((p) => p.out);
   }
+  // 12-21: 호출부가 마감(classifyDeadlineAt)을 주면 그 뒤로는 새 LLM 호출을 하지 않는다. 남은 건 보류·미승격으로
+  // 두고 지금까지 결과를 돌려준다(재감사가 30분 제한에 취소돼 결과를 하나도 못 남기던 문제).
+  const deadlineAt = Number(config.classifyDeadlineAt || 0);
+  const pastDeadline = () => deadlineAt > 0 && Date.now() >= deadlineAt;
   for (let start = 0; start < flat.length; start += LLM_BATCH) {
     const slice = flat.slice(start, start + LLM_BATCH);
+    if (pastDeadline()) {
+      if (stats) {
+        stats.deadlineSkippedComments = (stats.deadlineSkippedComments || 0) + slice.length;
+        stats.deadlineDeferredComments = (stats.deadlineDeferredComments || 0)
+          + slice.filter((ref) => prepared[ref.entry].out[ref.index]?.alert !== true).length;
+      }
+      deferUnresolved(slice);
+      continue;
+    }
     // 크레딧·키·권한·잘못된 요청 같은 영구 오류는 같은 회차에서 다시 시도해도 회복되지 않는다.
     // 첫 실패 뒤 남은 배치는 호출하지 않고 폴백 수만 정확히 기록한다(400×N 요청 폭주 방지).
     if (stats?.llmCircuitOpen === true) {
@@ -332,15 +345,23 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
       for (let g = 0; g < escRefs.length; g += ESCALATION_GROUP_SIZE) {
         groups.push({ refs: escRefs.slice(g, g + ESCALATION_GROUP_SIZE), results: null });
       }
-      for (const group of groups) group.results = await escalationCall(group.refs);
+      for (const group of groups) {
+        if (pastDeadline()) {
+          if (stats) stats.deadlineSkippedEscalations = (stats.deadlineSkippedEscalations || 0) + group.refs.length;
+          group.deadlineSkipped = true;
+          continue;
+        }
+        group.results = await escalationCall(group.refs);
+      }
       // 503 과부하는 수십 초면 풀리는 경우가 많다. 실패 묶음만 한 번 쉬었다 재시도한다.
       // 영구 실패(예산·키·404)로 회로가 열렸으면 재시도해도 소용없으므로 건너뛴다.
       const escProvider = escalationIsAnthropic ? 'anthropic' : 'gemini';
       const failedGroups = groups.filter((g) => !g.results);
-      if (failedGroups.length && !stats?.providerCircuit?.[escProvider]) {
+      if (failedGroups.length && !stats?.providerCircuit?.[escProvider] && !pastDeadline()) {
         const pauseMs = Math.max(0, Number(config.ownedEscalationRetryPauseMs || 0));
         if (pauseMs) await new Promise((resolve) => setTimeout(resolve, pauseMs));
         for (const group of failedGroups) {
+          if (pastDeadline()) break;
           group.results = await escalationCall(group.refs);
           if (stats) stats.ownedEscalationRetriedGroups = (stats.ownedEscalationRetriedGroups || 0) + 1;
           if (group.results && stats) stats.ownedEscalationRecoveredGroups = (stats.ownedEscalationRecoveredGroups || 0) + 1;
@@ -360,9 +381,12 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
         // 1차 '정상'은 1차 결과를 유지한다(구제 기회만 놓침, 매 회차 재스캔 비용 방지).
         const deferredCacheFps = new Set();
         let deferred = 0;
-        for (const { entry, index } of failedRefs) {
+        const deadlineRefs = new Set(groups.filter((g) => g.deadlineSkipped).flatMap((g) => g.refs));
+        for (const ref of failedRefs) {
+          const { entry, index } = ref;
           const current = prepared[entry].out[index];
           if (current?.alert !== true) continue;
+          if (stats && deadlineRefs.has(ref)) stats.deadlineDeferredComments = (stats.deadlineDeferredComments || 0) + 1;
           prepared[entry].out[index] = llmDeferredResult(current);
           deferredCacheFps.add(classificationCacheFingerprint(entries[entry].target, entries[entry].comments[index]));
           deferred += 1;

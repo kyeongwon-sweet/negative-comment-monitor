@@ -142,7 +142,9 @@ async function fetchWithRetry(provider, url, init, config, fetchImpl, stats) {
           return null;
         }
       }
-      const response = await fetchImpl(url, init);
+      // 12-21: 응답 없는 요청 하나가 회차 전체를 30분 제한까지 붙잡지 않게 요청마다 시간 상한을 둔다.
+      const timeoutMs = Math.max(1_000, Number(config?.llmRequestTimeoutMs ?? 120_000));
+      const response = await fetchImpl(url, init?.signal ? init : { ...init, signal: AbortSignal.timeout(timeoutMs) });
       if (response.ok) return response;
       const failure = await safeFailure(response, provider);
       recordFailure(stats, failure);
