@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isHumanReviewOnlyCategory } from './human-review-category.js';
 import { isManagedChannel, isAdCommentSource } from './routing.js';
 import { canRequestAutomaticHide, isSponsorshipTarget } from './moderation-state.js';
 import { isKbongText } from './kbong.js';
@@ -264,6 +265,8 @@ export function buildAlertBlocks(target, comment, managedCategories = ['온드�
     channelCategory: target.channelCategory || '',
   });
   const reason = comment.risk?.matchedTerms?.join(', ') || comment.risk?.reason || '부정 표현';
+  // '타 브랜드 언급'은 봇이 숨기지 않고 담당자가 정하는 카드다(12-21 사용자 결정).
+  const humanReviewOnly = isHumanReviewOnlyCategory(comment.risk?.category);
   // 채널명(업체명) / 작성자 / 댓글 — 한 라인. 채널명은 게시글 링크, 업체명은 바이럴만.
   const isViral = /바이럴/.test(target.channelCategory || '');
   const company = esc(String(target.company || '').trim());
@@ -336,15 +339,16 @@ export function buildAlertBlocks(target, comment, managedCategories = ['온드�
           ? [...new Set((extras.length ? extras : (baseAssignee ? [baseAssignee] : [])))]
           : [...new Set([baseAssignee, ...extras].filter(Boolean))];
   return [
-    { type: 'header', text: { type: 'plain_text', text: `🚨 부정댓글 감지 — ${comment.platform}` } },
+    { type: 'header', text: { type: 'plain_text', text: humanReviewOnly ? `👀 사람 판단 필요 — ${comment.platform}` : `🚨 부정댓글 감지 — ${comment.platform}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*[${esc(productLabel(productGroup(target.productName)))}] ${esc(target.channelCategory || '-')}*` } },
     { type: 'section', text: { type: 'mrkdwn', text: mainLine } },
     ...(replyLine ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: replyLine }] }] : []),
     { type: 'section', fields: [
-      { type: 'mrkdwn', text: '*현재상태*\n미처리 ⏳' },
+      { type: 'mrkdwn', text: humanReviewOnly ? '*현재상태*\n사람 판단 대기 👀' : '*현재상태*\n미처리 ⏳' },
       { type: 'mrkdwn', text: `*작성시간*\n${formatKst(comment.timestamp)}` },
     ] },
     { type: 'section', text: { type: 'mrkdwn', text: `*분류 근거*\n${esc(reason)}` } },
+    ...(humanReviewOnly ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: '다른 브랜드 이름이 나와서 봇이 숨기지 않았어요. 숨길지 [숨김]이나 [무시]로 정해 주세요.' }] }] : []),
     ...(assigneeIds.length ? [{ type: 'section', text: { type: 'mrkdwn', text: `*담당자*\n${assigneeIds.map((id) => `<@${id}>`).join(' ')}` } }] : []),
     { type: 'actions', elements: actionDefinitions(target, managedCategories).map((definition) => button(definition, value)) },
   ];
@@ -383,7 +387,7 @@ export async function sendAlert(config, target, comment, fetchImpl = fetch, thre
     method: 'POST', headers: { authorization: `Bearer ${config.slackBotToken}`, 'content-type': 'application/json' },
     body: JSON.stringify({
       channel: config.slackChannelId,
-      text: `부정댓글 감지: ${truncate(comment.text, 200)}`,
+      text: `${isHumanReviewOnlyCategory(comment.risk?.category) ? '사람 판단 필요' : '부정댓글 감지'}: ${truncate(comment.text, 200)}`,
       blocks,
       ...(threadTs ? { thread_ts: threadTs } : {}),   // 날짜×분류 스레드에 답글로. 없으면 최상위 발송.
     }),

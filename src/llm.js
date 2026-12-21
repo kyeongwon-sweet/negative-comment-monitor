@@ -2,6 +2,7 @@
 // 어떤 공급자도 사용할 수 없거나 모두 실패하면 null을 반환하고 호출부가 키워드로 폴백한다.
 import { readFileSync } from 'node:fs';
 import { claimGeminiRequestBudget } from './gemini-budget.js';
+import { OTHER_BRAND_MENTION_CATEGORY, isHumanReviewOnlyCategory } from './human-review-category.js';
 
 // 내부 DB 라벨에서 뽑은 few-shot 예시(정상=[무시], 부정=숨김/차단). 주간 잡이
 // src/classifier-exemplars.json을 갱신·커밋하면 여기서 읽어 프롬프트에 주입한다.
@@ -197,6 +198,10 @@ const AWARENESS_AD_POLICY =
   "- 특정 댓글러나 모델을 지목하지 않은 채 남긴 문맥 없는 적대·거부·조롱 한두 마디도 부정 (예: '차단', '꺼져', 'ㄲㅈ', '노잼', '극혐').\n" +
   "- 광고 모델·연출·연기에 대한 비판·조롱은 부정 (예: '발연기', '연출 오글거려'). 단 모델 개인의 외모·호감 칭찬('○○님 잘생겼다')은 정상.\n" +
   "- 댓글러 간 다툼·시비·신고 유도는 부정 (예: '너나 잘하세요', '신고함').\n" +
+  // 12-21 사용자 결정: 다른 브랜드 이름만 나오는 광고 댓글은 봇이 정하지 않고 사람이 보고 정한다(숨기지 않고 카드만).
+  "- 다른 브랜드·다른 회사 제품의 이름이 나오지만 라라스윗과 광고 제품을 깎아내리지 않는 댓글(이름만 언급, 취향, 밈, 가격·재고 비교 등)은 숨길지 담당자가 직접 정합니다. alert=true, category는 '" + OTHER_BRAND_MENTION_CATEGORY + "'으로 표시하세요 (예: '올 때 메로나', '메로나도 맛있죠', '저는 설레임 먹을게요', '난 빠삐코가 제일 좋아').\n" +
+  "- 다른 브랜드·제품을 들어 라라스윗이나 광고 제품을 깎아내리면 '" + OTHER_BRAND_MENTION_CATEGORY + "'이 아니라 '경쟁품 비교' 부정입니다 (예: '이거 살 바엔 새우깡 먹지', '포스틱이 훨씬 나음', '메로나 하위호환').\n" +
+  "- 편의점·마트·다이소 같은 판매처 이름, 라라스윗의 다른 제품, 우리 제품을 칭찬하려고 다른 브랜드와 견주는 말(예: '메로나보다 맛있어요')은 '" + OTHER_BRAND_MENTION_CATEGORY + "'이 아닙니다.\n" +
   "- 단순 질문·사실 확인·가격/구매처·재고 언급, 팬의 호감·구매의향은 광고에서도 정상.\n";
 
 const PROMPT_HEAD =
@@ -221,10 +226,17 @@ const PROMPT_HEAD =
   "- 다른 매장·다른 제품·재고 등 **제품/브랜드를 직접 깎아내리지 않는 가용성·사실 관찰은 정상.** 예: '지금 베라 갈려고 했는데 이게 왜 나오는데', 'gs네 cu면 갈만했는데 까비'.\n" +
   "- '광고', '바이럴', '별로', 경쟁제품명이 있어도 문장 전체가 긍정이거나 다른 대상을 부정하고 라라스윗 제품은 칭찬하면 정상.\n\n";
 
-const PROMPT_TAIL =
-  '\n\nJSON 배열로만 답하세요: [{"i":번호,"alert":true|false,' +
-  '"category":"제품 불만|광고/바이럴 의심|성분/진위 의혹|경쟁품 비교|판매방식 불만|욕설/비속어|브랜드 적대/조롱|정상",' +
-  '"reason":"한줄 근거, 한자 쓰지 말고 순우리말로(예: 貶下→깎아내림, 是非→시비) (정상이면 빈 문자열)"}]';
+const PROMPT_CATEGORIES = '제품 불만|광고/바이럴 의심|성분/진위 의혹|경쟁품 비교|판매방식 불만|욕설/비속어|브랜드 적대/조롱';
+
+// '타 브랜드 언급'은 인지광고 댓글에만 쓰는 사람 판단 분류다. 광고가 아닌 묶음의 지시문은 예전 그대로 둔다.
+function promptTail(hasAwarenessContext) {
+  const categories = hasAwarenessContext
+    ? `${PROMPT_CATEGORIES}|${OTHER_BRAND_MENTION_CATEGORY}|정상`
+    : `${PROMPT_CATEGORIES}|정상`;
+  return '\n\nJSON 배열로만 답하세요: [{"i":번호,"alert":true|false,'
+    + `"category":"${categories}",`
+    + '"reason":"한줄 근거, 한자 쓰지 말고 순우리말로(예: 貶下→깎아내림, 是非→시비) (정상이면 빈 문자열)"}]';
+}
 
 const RESULT_SCHEMA = {
   type: 'array',
@@ -256,7 +268,7 @@ function buildPrompt(chunk) {
     + (hasOwnedChannelContext ? OWNED_CHANNEL_POLICY : '')
     + (hasAwarenessContext ? AWARENESS_AD_POLICY : '')
     + EXEMPLAR_BLOCK
-    + '\n댓글 목록:\n' + numbered + PROMPT_TAIL;
+    + '\n댓글 목록:\n' + numbered + promptTail(hasAwarenessContext);
 }
 
 function parseResults(text, chunkLength) {
@@ -270,7 +282,9 @@ function parseResults(text, chunkLength) {
     // 누락/불완전 응답을 정상(false)으로 대리판정하면 캐시·seen이 오염된다. 호출부가 해당 슬롯을
     // llm_deferred로 보류하도록 null을 유지한다.
     if (!row || typeof row.alert !== 'boolean') { out.push(null); continue; }
-    const alert = row.alert === true;
+    // '타 브랜드 언급'은 사람에게 보여 줄 카드다. 모델이 alert=false로 답해도 분류를 따른다(숨기진 않는다).
+    // 광고가 아닌 지면이면 hybrid-classify가 다시 정상으로 되돌린다.
+    const alert = row.alert === true || isHumanReviewOnlyCategory(row.category);
     const category = alert ? String(row.category || '부정언급') : '정상댓글';
     out.push({
       alert,

@@ -48,3 +48,18 @@ test('eval 대상은 운영 소유채널 스코프와 같은 플래그를 쓴다
   await classifyCommentsHybrid([{ text: '첨봄 진짜' }], EVAL_TARGET, { geminiKey: 'k' }, capture);
   assert.equal(prompts[0][0].ownedChannelBrandHostilityScope, true);
 });
+
+test('광고 경로의 사람 판단 카드(타 브랜드 언급)는 유지 기대와 일치, 숨김 기대와는 불일치로 센다', async () => {
+  const { verdictMatches } = await import('../scripts/owned-policy-eval.mjs');
+  assert.equal(verdictMatches('keep', 'review'), true);
+  assert.equal(verdictMatches('hide', 'review'), false);
+  const cases = [
+    { id: 'm1', expect: 'keep', text: '올때 메로나' },
+    // 하드넷 토큰이 없는 문장(하드넷은 모델 판정보다 우선해 숨김으로 확정한다).
+    { id: 'm2', expect: 'hide', text: '쿠앤크가 더 나음' },
+  ];
+  const reviewAll = async (items) => items.map(() => ({ alert: true, category: '타 브랜드 언급', reason: '다른 브랜드', priority: 'normal' }));
+  const { rows, mismatches } = await runOwnedPolicyEval(cases, { geminiKey: 'k', ownedBrandEscalationModel: '' }, reviewAll, { adPath: true });
+  assert.deepEqual(rows.map((r) => r.got), ['review', 'review']);
+  assert.deepEqual(mismatches.map((r) => r.id), ['m2']);
+});

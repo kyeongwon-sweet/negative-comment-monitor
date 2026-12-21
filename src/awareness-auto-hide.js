@@ -1,5 +1,6 @@
 import { loadMetaToken } from './meta-token.js';
 import { hideWithIsolation, syncHiddenTikTokSlackCards } from './tiktok-bulk-hide.js';
+import { isHumanReviewOnlyCategory } from './human-review-category.js';
 
 const KEEP_DECISIONS = new Set(['false_positive', 'ignore']);
 
@@ -46,7 +47,7 @@ export async function loadActionableAwarenessAlerts(
     ? '&or=(and(review_decision.is.null,reviewed_by.is.null,reviewed_at.is.null),review_decision.in.(hide,complete))'
     : '&review_decision=is.null&reviewed_by=is.null&reviewed_at=is.null';
   const url = `${config.supabaseUrl}/rest/v1/negative_comment_alerts`
-    + '?select=id,comment_id,comment_text,post_url,meta_ad_id,review_decision,reviewed_by,reviewed_at,hidden_confirmed,hidden_confirmed_at,slack_channel_id,slack_ts'
+    + '?select=id,comment_id,comment_text,post_url,meta_ad_id,category,review_decision,reviewed_by,reviewed_at,hidden_confirmed,hidden_confirmed_at,slack_channel_id,slack_ts'
     + `&source=eq.${encodeURIComponent(source)}&comment_id=not.is.null&hidden_confirmed=not.is.true${pendingFilter}`
     // 서버 상한(1,000행)을 넘는 limit은 조용히 잘린다. 오래된 순으로 1,000건씩 — 처리된 건은 다음 회차 조회에서 빠진다.
     + '&order=id.asc&limit=1000';
@@ -61,6 +62,8 @@ export async function loadActionableAwarenessAlerts(
     if (decision) return includeHumanDecisions && ['hide', 'complete'].includes(decision);
     // 판단값 없이 사람 이력만 존재하는 비정상 행은 안전하게 제외한다.
     if (!decision && (row.reviewed_by || row.reviewed_at)) return false;
+    // '타 브랜드 언급'은 사람이 [숨김]을 눌러야만 숨긴다(12-21 사용자 결정). 봇은 카드만 남긴다.
+    if (isHumanReviewOnlyCategory(row.category)) return false;
     return true;
   });
 }
