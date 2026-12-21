@@ -20,6 +20,11 @@ on:
         description: 강한 2차 모델(비우면 운영 기본값)
         required: false
         type: string
+      other_brand:
+        description: 광고 댓글 '타 브랜드 언급' 분리 평가(최근 광고 알림 실제 댓글, 읽기 전용, 로그엔 id만)
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   eval:
@@ -34,9 +39,21 @@ jobs:
           node-version: 20
       - run: npm install --ignore-scripts
       - name: Run golden-set eval
+        if: ${{ !inputs.other_brand }}
         run: node scripts/owned-policy-eval.mjs
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ inputs.weak_model || 'gemini-3.1-flash-lite' }}
           OWNED_BRAND_ESCALATION_MODEL: ${{ inputs.escalation_model || 'gemini-3.5-flash-lite' }}
           OWNED_EVAL_AD_PATH: ${{ inputs.ad_path && 'true' || 'false' }}
+      # 12-21: 광고 댓글에서 다른 브랜드 이름만 나오면 사람 판단(review), 깎아내리면 자동 숨김(hide)으로 나뉘는지 본다.
+      # 최근 광고 알림을 읽기만 한다(쓰기 없음). 로그엔 알림 id·판정·분류만 남는다. Gemini 호출 약 15회.
+      - name: Run ad other-brand split eval
+        if: ${{ inputs.other_brand }}
+        run: node scripts/other-brand-eval.mjs
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ inputs.weak_model || 'gemini-3.1-flash-lite' }}
+          OWNED_BRAND_ESCALATION_MODEL: ${{ inputs.escalation_model || 'gemini-3.5-flash-lite' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
