@@ -69,7 +69,7 @@ export function loadSlackAssignees(env = process.env, now = Date.now()) {
     // 바치케 협찬 (파워채널/먹스타)·(인플루언서=먹방러) 담당(2026-10-15 먹스타, 2026-11-05 인플루언서 추가: 김보나).
     // 떵개 카드는 sponsorshipCreators가 따로(김유진). 비면 바치케 전담으로.
     pbachiMukstar: String(env.SLACK_ASSIGNEE_PBACHI_MUKSTAR || '').trim(),
-    // 바치케 바이럴(배너·영상) 담당(2026-11-05 사용자 지정: 박채현). 비면 바치케 전담으로.
+    // 바치케 바이럴(배너·영상) 담당(2026-11-05 사용자 지정: 박채현→2026-12-21 한승민). 비면 바치케 전담으로.
     pbachiViral: String(env.SLACK_ASSIGNEE_PBACHI_VIRAL || '').trim(),
     // 특정 크리에이터 × 상품의 협찬 '카드'만 다른 담당자로 태그(부모 스레드 담당은 그대로).
     // 형식: [{"creator":"떵개","product":"P바치","assignee":"U…"}] — 2026-11-03: 떵개의 바치케 협찬만 김유진.

@@ -111,7 +111,7 @@ test('기한부 담당자 override: 지정일(KST, 당일 포함)까지만 임�
   assert.equal(assigneeForTarget({ productName: 'P바치', channelCategory: '인지 광고' }, loadSlackAssignees(env, at('2026-10-14T09:00:00+09:00'))), 'U_LEEJW');
 });
 
-test('바치케: 협찬 먹스타·인플루언서=PBACHI_MUKSTAR(김보나), 바이럴=PBACHI_VIRAL(박채현), 나머지=전담(이재원) — 일반·광고 로더 공통', async () => {
+test('바치케: 협찬 먹스타·인플루언서=PBACHI_MUKSTAR(김보나), 바이럴=PBACHI_VIRAL(한승민), 나머지=전담(이재원) — 일반·광고 로더 공통', async () => {
   const { loadSlackAssignees } = await import('../src/config.js');
   const { loadMetaAdsConfig } = await import('../src/meta-ads.js');
   const { assigneeForTarget } = await import('../src/slack.js');

@@ -187,7 +187,7 @@ export function assigneeForTarget(target, assignees = {}) {
   const isOwnedYoutube = category.includes('소유'); // 소유 YouTube(자사 유튜브 채널)
   const isAwareness = category.includes('인지'); // 인지(메타) 광고 부정댓글 전용 담당자
   if (group === 'pbachi') {
-    // 바치케(2026-11-05 사용자 지정): 협찬 (파워채널/먹스타)·(인플루언서=먹방러)=김보나, 바이럴(배너·영상)=박채현,
+    // 바치케(2026-11-05 사용자 지정): 협찬 (파워채널/먹스타)·(인플루언서=먹방러)=김보나, 바이럴(배너·영상)=한승민(12-21, 前 박채현),
     // 그 외(인지광고·협찬 매거진·온드·소유 YouTube 등)는 바치케 전담(12-18~ 권예원)
     // (떵개 바치케 협찬 '카드'의 김유진 태그는 buildAlertBlocks의 크리에이터 규칙이 처리한다 — 부모 스레드는 여기 규칙.)
     const isMukstarOrInfluencer = category.includes('먹스타') || category.includes('인플루언서');
