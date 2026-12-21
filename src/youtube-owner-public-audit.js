@@ -44,6 +44,7 @@ export function loadPublicAuditConfig(env = process.env, now = Date.now()) {
     // 재시도로 이를 다 쓰면(11-05 136→190) 실시간 판정이 막힌다. 재감사는 이 비율까지만 쓰고 넘는 몫은 판정 보류(다음 회차).
     publicAuditEscalationBudgetPercent: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_ESCALATION_BUDGET_PERCENT || 60))),
     publicAuditStaleRecheckMax: Math.max(0, Number(env.PUBLIC_AUDIT_STALE_RECHECK_MAX || 400)),
+    publicAuditMaxJudgePerRun: Math.max(1, Number(env.PUBLIC_AUDIT_MAX_JUDGE_PER_RUN || 1200)),
     publicAuditMaxCards: Math.max(1, Math.min(200, Number(env.PUBLIC_AUDIT_MAX_CARDS || 30))),
     publicAuditMaxPages: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_MAX_PAGES || 30))),
     publicAuditMaxReplyPages: Math.max(1, Math.min(20, Number(env.PUBLIC_AUDIT_MAX_REPLY_PAGES || 5))),
@@ -520,6 +521,21 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
       comments.push(preset ? { ...comment, auditPresetResult: preset } : comment);
     }
     if (comments.length) toJudge.push({ target: entry.target, comments });
+  }
+  // 12-21 재발방지: 판정 대상이 3,400개면 1차 LLM(1.5초 간격)·승격만으로 30분 제한을 넘겨 회차가 취소되고,
+  // 취소되면 결과 저장(맨 끝)도 못 해 다음 회차가 또 처음부터 → 영원히 취소된다. 회차당 판정 개수에 상한을 두고
+  // 나머지는 다음 회차로 미룬다(저장 덕에 매 회차 줄어든다). 순서: 승격만 남은 것 → 새 댓글 → 지난 정책 재확인.
+  const judgeMax = Math.max(1, Math.floor(Number(config.publicAuditMaxJudgePerRun ?? 1200)));
+  const rank = (comment) => (comment.auditPresetResult ? 0 : comment.auditStaleRecheck ? 2 : 1);
+  const flatJudge = toJudge.flatMap((entry, e) => entry.comments.map((comment, i) => ({ e, i, comment })))
+    .sort((a, b) => rank(a.comment) - rank(b.comment) || a.e - b.e || a.i - b.i);
+  summary.auditJudgeDeferred = Math.max(0, flatJudge.length - judgeMax);
+  if (summary.auditJudgeDeferred) {
+    const keep = new Set(flatJudge.slice(0, judgeMax).map((x) => `${x.e}|${x.i}`));
+    for (let e = toJudge.length - 1; e >= 0; e -= 1) {
+      toJudge[e] = { ...toJudge[e], comments: toJudge[e].comments.filter((_, i) => keep.has(`${e}|${i}`)) };
+      if (!toJudge[e].comments.length) toJudge.splice(e, 1);
+    }
   }
   summary.reviewed = toJudge.reduce((sum, e) => sum + e.comments.length, 0);
   if (!toJudge.length) return summary;

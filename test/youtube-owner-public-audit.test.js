@@ -362,3 +362,13 @@ test('재발방지(12-21): 정책(분류기 해시)이 바뀌면 옛 판정은 �
   assert.equal(calls.filter((c) => c.strong).length, 0, '1차도 정상이면 다시 승격하지 않음');
   assert.equal(s2.errors.length, 0, s2.errors.join(' | '));
 });
+
+test('12-21 재발방지: 회차당 판정 개수 상한 — 넘치는 댓글은 다음 회차로 미뤄 30분 제한 안에 끝내고 결과를 저장한다', async () => {
+  const calls = [];
+  const classifier = async (items, cfg) => { calls.push({ strong: cfg.geminiQuotaClass === 'escalation', n: items.length }); return items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' })); };
+  const w = world();
+  const summary = await runPublicAudit({ ...BASE, publicAuditMaxJudgePerRun: 1 }, w.fetchImpl, Date.parse('2026-12-21T02:00:00Z'), classifier, NO_ADS);
+  assert.equal(summary.reviewed, 1);
+  assert.ok(summary.auditJudgeDeferred >= 1);
+  assert.equal(calls.filter((c) => !c.strong).reduce((n, c) => n + c.n, 0), 1, '1차 판정도 상한만큼만');
+});
