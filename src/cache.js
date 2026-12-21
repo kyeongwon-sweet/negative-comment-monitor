@@ -53,7 +53,7 @@ export async function lookupCache(config, reviewItems, classifierHash, fetchImpl
         + `&fingerprint=in.(${encodeURIComponent(encoded)})`
         + '&order=created_at.desc';
       const res = await fetchImpl(url, { headers: headers(config) });
-      if (!res.ok) return new Map(); // 조회 실패 → 전부 미스 취급(폴백)
+      if (!res.ok) { config.onCacheReadError?.(`status ${res.status}`); return new Map(); } // 조회 실패 → 전부 미스 취급(폴백)
       // 지문별로 현재 해시 행 우선, 없으면 가장 최근(created_at desc 첫 행) 이전 해시 행.
       const chosen = new Map();
       for (const row of await res.json()) {
@@ -75,7 +75,8 @@ export async function lookupCache(config, reviewItems, classifierHash, fetchImpl
         }
       }
     }
-  } catch {
+  } catch (error) {
+    config.onCacheReadError?.(String(error?.message || error).slice(0, 80));
     return new Map();
   }
   return hits;

@@ -43,6 +43,7 @@ export function loadPublicAuditConfig(env = process.env, now = Date.now()) {
     // 강한 모델 escalation 예산(24h 200회)은 15분 실시간 정밀판정과 공유한다. 하루 1~2회 대량 재감사가 구글 장애 때
     // 재시도로 이를 다 쓰면(11-05 136→190) 실시간 판정이 막힌다. 재감사는 이 비율까지만 쓰고 넘는 몫은 판정 보류(다음 회차).
     publicAuditEscalationBudgetPercent: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_ESCALATION_BUDGET_PERCENT || 60))),
+    publicAuditStaleRecheckMax: Math.max(0, Number(env.PUBLIC_AUDIT_STALE_RECHECK_MAX || 400)),
     publicAuditMaxCards: Math.max(1, Math.min(200, Number(env.PUBLIC_AUDIT_MAX_CARDS || 30))),
     publicAuditMaxPages: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_MAX_PAGES || 30))),
     publicAuditMaxReplyPages: Math.max(1, Math.min(20, Number(env.PUBLIC_AUDIT_MAX_REPLY_PAGES || 5))),
@@ -323,8 +324,9 @@ function auditFingerprint(kind, key) {
 
 export async function loadAuditVerdicts(config, entries, classifierHash, fetchImpl = fetch) {
   const final = new Set();
+  const stale = new Set();
   const pending = new Map();
-  if (!classifierHash) return { final, pending };
+  if (!classifierHash) return { final, stale, pending };
   const items = [];
   for (const entry of entries) {
     for (const comment of entry.comments) {
@@ -333,15 +335,17 @@ export async function loadAuditVerdicts(config, entries, classifierHash, fetchIm
       items.push({ index: `pending|${key}`, fingerprint: auditFingerprint('pending', key) });
     }
   }
-  // 정확히 같은 정책(해시)의 기록만 쓴다 — 이월하면 '새 정책으로 다시 본다'는 재감사 목적이 깨진다.
-  const hits = await lookupCache({ ...config, classificationCacheCarryForward: false }, items, classifierHash, fetchImpl);
+  // 같은 정책(해시) 판정만 final. 지난 정책 판정은 stale(회차당 상한만큼 다시 봄). 1차만 끝난 pending은
+  // 정책과 무관하게 재사용한다 — 강한 모델 승격이 현재 정책으로 다시 판정하기 때문.
+  const hits = await lookupCache({ ...config, classificationCacheCarryForward: true }, items, classifierHash, fetchImpl);
   for (const [index, hit] of hits) {
     const [kind, key] = String(index).split('|');
-    if (kind === 'final') final.add(key);
+    if (kind === 'final') (hit.carriedFromHash ? stale : final).add(key);
     else pending.set(key, { alert: hit.alert === true, category: hit.category, reason: hit.reason, priority: hit.priority });
   }
-  for (const key of final) pending.delete(key);
-  return { final, pending };
+  for (const key of final) { pending.delete(key); stale.delete(key); }
+  for (const key of pending.keys()) stale.delete(key);
+  return { final, stale, pending };
 }
 
 export async function storeAuditVerdicts(config, rows, classifierHash, fetchImpl = fetch) {
@@ -487,15 +491,30 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   // 12-21 효율화: 재감사가 판정을 저장하지 않아 매 회차 공개 댓글 전부(12-20 3,432개)를 1차 LLM부터 다시 돌리고,
   // 강한 모델이 본 150개 결과도 버려 밀린 판정이 영영 줄지 않았다. 같은 정책(분류기 해시)·같은 본문이면
   // 판정은 한 번이면 된다 → 재감사 전용 기록에 남겨 다음 회차엔 건너뛴다. 정책이 바뀌면 해시가 달라져 다시 본다.
-  const auditCache = await loadAuditVerdicts(config, fresh, classifierHash, fetchImpl);
+  // 재발방지: 기록을 못 읽거나 못 쓰면 조용히 '전부 다시 판정'으로 돌아간다 → 실행 실패로 드러낸다.
+  const auditCache = await loadAuditVerdicts({
+    ...config,
+    onCacheReadError: (why) => summary.errors.push(`재감사 판정 기록 읽기 실패(${why}) — 이번 회차는 전부 다시 판정`),
+  }, fresh, classifierHash, fetchImpl);
   summary.auditCached = 0;
   summary.auditPresetReused = 0;
+  summary.auditStaleRechecked = 0;
+  summary.auditStaleDeferred = 0;
+  // 정책(분류기 해시)이 바뀌면 옛 판정은 '지난 정책' 기록이 된다. 한 번에 수천 건을 다시 보면 12-20처럼 하루 몫을
+  // 다 쓰므로, 회차당 상한만큼만 1차로 다시 보고 나머지는 다음 회차로 미룬다(며칠에 걸쳐 새 정책으로 수렴).
+  const staleMax = Math.max(0, Math.floor(Number(config.publicAuditStaleRecheckMax ?? 400)));
   const toJudge = [];
   for (const entry of fresh) {
     const comments = [];
     for (const comment of entry.comments) {
       const key = auditKey(entry.target, comment);
       if (auditCache.final.has(key)) { summary.auditCached += 1; continue; }
+      if (auditCache.stale.has(key)) {
+        if (summary.auditStaleRechecked >= staleMax) { summary.auditStaleDeferred += 1; continue; }
+        summary.auditStaleRechecked += 1;
+        comments.push({ ...comment, auditStaleRecheck: true });
+        continue;
+      }
       const preset = auditCache.pending.get(key);
       if (preset) summary.auditPresetReused += 1;
       comments.push(preset ? { ...comment, auditPresetResult: preset } : comment);
@@ -516,17 +535,22 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
     summary.deferred += risks.filter((risk) => isLlmDeferred(risk)).length;
     const gated = suppressLowConfidenceOwnerRisks(target, comments, risks);
     gated.forEach((risk, i) => {
-      const { auditPresetResult, ...clean } = comments[i];
+      const { auditPresetResult, auditStaleRecheck, ...clean } = comments[i];
       if (risk?.alert === true) { flagged.push({ target, comment: { ...clean, risk } }); return; }
       const raw = risks[i];
       if (!raw || isLlmDeferred(raw)) return; // 보류는 다음 회차에 다시 판정
       // 1차 LLM만 보고 강한 모델 승격이 예산에 밀린 소유 댓글 → 1차 결과만 남겨 다음 회차엔 승격만 한다.
       const pending = raw.engine === 'llm' && raw.alert !== true && raw.ownedEscalationReviewed !== true
-        && target?.ownedChannelBrandHostilityScope === true;
+        && target?.ownedChannelBrandHostilityScope === true && auditStaleRecheck !== true;
       verdictRows.push({ kind: pending ? 'pending' : 'final', target, comment: clean, result: raw });
     });
   });
-  if (!config.publicAuditDryRun) summary.auditVerdictsStored = await storeAuditVerdicts(config, verdictRows, classifierHash, fetchImpl);
+  if (!config.publicAuditDryRun) {
+    summary.auditVerdictsStored = await storeAuditVerdicts(config, verdictRows, classifierHash, fetchImpl);
+    if (verdictRows.length && classifierHash && !summary.auditVerdictsStored) {
+      summary.errors.push(`재감사 판정 저장 실패(${verdictRows.length}건) — 다음 회차도 전부 다시 판정함`);
+    }
+  }
   summary.flagged = flagged.length;
   for (const item of flagged) {
     const route = ownerThreadRoute(item.target, config.slackAssignees);

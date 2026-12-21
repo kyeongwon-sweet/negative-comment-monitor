@@ -284,6 +284,9 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
         if (!risk || risk.engine !== 'llm') return;
         const comment = comments[index];
         if (!comment) return;
+        // 재감사가 정책 변경 뒤 옛 판정을 1차로만 다시 보는 댓글: 1차도 정상이면 예전에 강한 모델까지 본 댓글이라
+        // 다시 승격하지 않는다(정책 바뀔 때마다 수천 건이 승격 예산을 다시 먹는 것 방지, 12-21).
+        if (comment.auditStaleRecheck === true && risk.alert !== true) return;
         if (risk.alert === true && (!ownerGateApplies || isHighConfidenceOwnerRisk(target, comment, risk))) return;
         // 소유채널 미탐은 대부분 우리 브랜드명을 안 부르는 미묘 부정(경쟁제품 우위·짝퉁, 광고 냉소·피로,
         // "알고리즘에서 나가"류)이다. 브랜드 본문언급 여부와 무관하게, 이 회차 LLM '정상'이 된 소유댓글은

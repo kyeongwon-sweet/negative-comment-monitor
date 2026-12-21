@@ -310,3 +310,55 @@ test('재감사 효율화(12-21): 같은 정책이면 판정을 다시 하지 �
   assert.equal(cache.size, 0);
   assert.ok(before > 0);
 });
+
+test('재발방지(12-21): 판정 기록 저장·읽기 실패는 조용히 넘어가지 않고 실행 실패(errors)로 드러난다', async () => {
+  const classifier = async (items) => items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' }));
+  const t = Date.parse('2026-12-21T02:00:00Z');
+  const failing = (fetchImpl) => async (url, init = {}) => {
+    if (String(url).includes('comment_classification_cache')) return { ok: false, status: 500, json: async () => ({}), text: async () => 'boom' };
+    return fetchImpl(url, init);
+  };
+  const w = world();
+  const summary = await runPublicAudit(BASE, failing(w.fetchImpl), t, classifier, NO_ADS);
+  assert.ok(summary.errors.some((e) => e.includes('재감사 판정 기록 읽기 실패')), summary.errors.join(' | '));
+  assert.ok(summary.errors.some((e) => e.includes('재감사 판정 저장 실패')), summary.errors.join(' | '));
+});
+
+test('재발방지(12-21): 정책(분류기 해시)이 바뀌면 옛 판정은 회차당 상한만큼만 1차로 다시 보고, 1차도 정상이면 다시 승격하지 않는다', async () => {
+  const cache = new Map();
+  const wrap = (fetchImpl) => async (url, init = {}) => {
+    const u = decodeURIComponent(String(url));
+    if (!u.includes('comment_classification_cache')) return fetchImpl(url, init);
+    if (init.method === 'POST') {
+      for (const row of JSON.parse(init.body)) cache.set(`${row.fingerprint}|${row.classifier_hash}`, { ...row, created_at: new Date().toISOString() });
+      return { ok: true, status: 201, json: async () => null, text: async () => '' };
+    }
+    const fps = u.match(/fingerprint=in\.\((.*)\)/)?.[1].split(',').map((v) => v.replace(/"/g, '')) || [];
+    const hash = u.match(/classifier_hash=eq\.([^&]*)/)?.[1];
+    const rows = [...cache.values()].filter((r) => fps.includes(r.fingerprint) && (!hash || r.classifier_hash === hash));
+    return { ok: true, status: 200, json: async () => rows, text: async () => '' };
+  };
+  const calls = [];
+  const classifier = async (items, cfg) => {
+    calls.push({ strong: cfg.geminiQuotaClass === 'escalation', n: items.length });
+    return items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' }));
+  };
+  const t = Date.parse('2026-12-21T02:00:00Z');
+  const r1 = world();
+  await runPublicAudit(BASE, wrap(r1.fetchImpl), t, classifier, NO_ADS);
+  const carded = r1.calls.rows.flat().map((row) => row.comment_id).filter(Boolean);
+  // 판정 기록을 '지난 정책' 것으로 바꾼다(분류기 해시 변경 흉내).
+  const finals = [...cache.values()];
+  cache.clear();
+  for (const row of finals) cache.set(`${row.fingerprint}|old`, { ...row, classifier_hash: 'old' });
+  assert.ok(finals.length >= 2);
+
+  calls.length = 0;
+  const r2 = world({ alerted: carded });
+  const s2 = await runPublicAudit({ ...BASE, publicAuditStaleRecheckMax: 1 }, wrap(r2.fetchImpl), t, classifier, NO_ADS);
+  assert.equal(s2.auditStaleRechecked, 1);
+  assert.equal(s2.auditStaleDeferred, finals.length - 1);
+  assert.equal(s2.reviewed, 1);
+  assert.equal(calls.filter((c) => c.strong).length, 0, '1차도 정상이면 다시 승격하지 않음');
+  assert.equal(s2.errors.length, 0, s2.errors.join(' | '));
+});
