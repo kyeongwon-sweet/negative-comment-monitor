@@ -83,12 +83,20 @@ export function loadYouTubeOwnerModerationConfig(env = process.env) {
 
 // youtube-owner-public-audit.js의 PUBLIC_AUDIT_ACTOR와 같은 값(순환 import 방지로 여기 둔다).
 export const OWNER_PUBLIC_AUDIT_ACTOR = 'owner-public-audit';
+// 재감사 카드 중 강한 모델(정밀 판정)까지 부정으로 확인한 것. 기다리지 않고 다음 숨김 회차에 바로 숨긴다(2026-12-22 사용자 결정).
+export const OWNER_PUBLIC_AUDIT_STRONG_ACTOR = 'owner-public-audit-strong';
 
-// 재감사가 올린 hold 카드이고, 사람이 손대지 않은 채 auditAutoHideHours가 지났는가.
+function isAuditHold(alert) {
+  return String(alert?.review_decision || '').trim().toLowerCase() === 'hold'
+    && [OWNER_PUBLIC_AUDIT_ACTOR, OWNER_PUBLIC_AUDIT_STRONG_ACTOR].includes(String(alert?.reviewed_by || '').trim());
+}
+
+// 재감사가 올린 hold 카드이고 사람이 손대지 않은 채, 정밀 판정까지 부정이거나 auditAutoHideHours가 지났는가.
+// 사람이 버튼을 누르면 reviewed_by가 그 사람으로 바뀌어 대상에서 빠진다. '타 브랜드 언급'은 사람만 정한다(12-21 결정).
 export function isExpiredAuditCard(alert, { auditAutoHideHours = 0, now = Date.now() } = {}) {
   if (!(auditAutoHideHours > 0)) return false;
-  if (String(alert?.review_decision || '').trim().toLowerCase() !== 'hold') return false;
-  if (String(alert?.reviewed_by || '').trim() !== OWNER_PUBLIC_AUDIT_ACTOR) return false;
+  if (!isAuditHold(alert) || isHumanReviewOnlyCategory(alert?.category)) return false;
+  if (String(alert.reviewed_by).trim() === OWNER_PUBLIC_AUDIT_STRONG_ACTOR) return true;
   const alertedAt = Date.parse(alert?.alerted_at || '');
   return Number.isFinite(alertedAt) && now - alertedAt >= auditAutoHideHours * 60 * 60 * 1000;
 }
@@ -142,6 +150,7 @@ export async function loadYouTubeOwnerAlerts(config, fetchImpl = fetch, { action
     : '';
   const expiredAuditFilter = auditCutoff
     ? `,and(review_decision.eq.hold,reviewed_by.eq.${OWNER_PUBLIC_AUDIT_ACTOR},alerted_at.lt.${auditCutoff})`
+      + `,and(review_decision.eq.hold,reviewed_by.eq.${OWNER_PUBLIC_AUDIT_STRONG_ACTOR})`
     : '';
   for (let offset = 0; ; offset += 1000) {
     let pathname = 'negative_comment_alerts'
@@ -690,8 +699,7 @@ export async function persistHiddenRows(config, alerts, fetchImpl = fetch, now =
   // Slack user를 그대로 두고, 카드의 '숨김 처리 완료' 상태로 플랫폼 결과를 표현한다.
   // 자동 일괄 숨김으로 아직 사람이 검토하지 않은 행만 서비스 계정 결정으로 기록한다.
   // 재감사 카드(hold, 행위자=재감사)는 사람 결정이 아니므로 자동 숨김 결과로 기록한다(감사 원본=사람 결정만 보존).
-  const isAuditCard = (alert) => String(alert.review_decision || '').toLowerCase() === 'hold'
-    && String(alert.reviewed_by || '') === OWNER_PUBLIC_AUDIT_ACTOR;
+  const isAuditCard = isAuditHold;
   const unreviewed = alerts
     .filter((alert) => (!alert.review_decision && !alert.reviewed_by && !alert.reviewed_at) || isAuditCard(alert))
     .map((alert) => alert.id);

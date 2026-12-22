@@ -521,6 +521,28 @@ test('재감사 카드 만료 판정: 재감사 행위자의 hold이고 기한�
   assert.equal(isExpiredAuditCard(auditRow(), { auditAutoHideHours: 0, now: NOW_AUDIT }), false, '설정 없으면 꺼짐');
 });
 
+test('12-22: 정밀 판정까지 부정인 재감사 카드는 기다리지 않고 숨김 대상, 사람이 누른 카드·타 브랜드 언급은 제외', async () => {
+  const opts = { auditAutoHideHours: 24, now: NOW_AUDIT };
+  const strong = (o = {}) => auditRow({ reviewed_by: 'owner-public-audit-strong', alerted_at: '2026-11-03T05:59:00Z', ...o });
+  assert.equal(isExpiredAuditCard(strong(), opts), true);
+  assert.equal(isExpiredAuditCard(strong({ reviewed_by: 'U_PERSON' }), opts), false);
+  assert.equal(isExpiredAuditCard(strong({ review_decision: 'approve' }), opts), false);
+  assert.equal(isExpiredAuditCard(strong({ category: '타 브랜드 언급' }), opts), false);
+  assert.equal(isExpiredAuditCard(auditRow({ category: '타 브랜드 언급' }), opts), false, '24시간이 지나도 사람만 정한다');
+  assert.equal(isExpiredAuditCard(strong(), { auditAutoHideHours: 0, now: NOW_AUDIT }), false, '설정을 끄면 함께 꺼짐');
+  let requested = '';
+  const rows = await loadYouTubeOwnerAlerts(config({
+    alertScope: YOUTUBE_OWNER_ALERT_SCOPES.ORGANIC_SATELLITE, allowedVideoIds: new Set(['allowedA']), autoHideAllNegatives: true, auditAutoHideHours: 24,
+  }), async (input) => { requested = decodeURIComponent(String(input)); return response(200, [strong()]); }, { actionableOnly: true, now: NOW_AUDIT });
+  assert.equal(rows.length, 1, '추적 목록 밖 옛 영상도 포함');
+  assert.match(requested, /and\(review_decision\.eq\.hold,reviewed_by\.eq\.owner-public-audit-strong\)/);
+  const patches = [];
+  await persistHiddenRows(config({ actor: 'youtube-owner-pending-auto-hide' }), [strong()], async (input, init = {}) => {
+    patches.push(JSON.parse(init.body || '{}')); return response(200, [{ id: 9 }]);
+  }, NOW_AUDIT);
+  assert.equal(patches[0].review_decision, 'hidden');
+});
+
 test('자동숨김 loader: 만료 재감사 카드를 서버 조건에 포함하고, 추적 밖 영상이어도 통과시킨다', async () => {
   let requested = '';
   const rows = [

@@ -1,9 +1,10 @@
 // 소유채널 공개 댓글 매일 재감사(2026-10-30 사용자 승인). '새 기준은 새 댓글에만'(10-12) 때문에 기준을 강화해도
 // 이미 판정된 옛 공개 댓글은 계속 공개로 남았다(품절 반박·출연자 비하 등 사람이 손으로 찾아 숨김).
-// 이 잡은 소유채널의 현재 공개 댓글 전체를 현재 기준으로 다시 판정하되, **자동으로 숨기지 않는다**:
-// - 부정 판정은 데일리 스레드에 카드로 올리고 알림행을 review_decision='hold'로 적재한다.
-//   'hold'는 youtube-owner-pending-hide(15분 자동숨김)의 대상이 아니다 → 사람이 [숨김]을 눌러 decision=hide가
-//   되어야만 숨겨진다(10-05·10-12 월요일 일괄숨김 사고 재발 방지).
+// 이 잡은 소유채널의 현재 공개 댓글 전체를 현재 기준으로 다시 판정하되, **이 잡이 직접 숨기지는 않는다**:
+// - 부정 판정은 데일리 스레드에 카드로 올리고 알림행을 review_decision='hold'로 적재한다. 숨김은 pending-hide가 한다:
+//   · 강한 모델(정밀 판정)까지 부정(reviewed_by=owner-public-audit-strong) → 다음 숨김 회차에 바로(12-22 사용자 결정)
+//   · 그 밖의 부정(reviewed_by=owner-public-audit) → 24시간 동안 사람이 처리하지 않으면(11-03 사용자 결정)
+//   · '타 브랜드 언급'·봇이 공개했던 댓글 → 자동으로 숨기지 않음. 회차당 카드 상한이 숨김 상한도 겸한다.
 // - 이미 알림행이 있는 댓글(봇·사람이 판정)은 다시 올리지 않는다. 사람이 [승인]/[무시]하면 영구 제외.
 // - 분류 캐시는 우회해 현재 기준으로 판정하되 캐시에 쓰지 않는다(정규 감시 경로에 영향 없음).
 // 공개 레포라 로그에는 개수·영상ID·댓글ID만 남긴다.
@@ -16,7 +17,8 @@ import {
 import { DEFAULT_GOOGLE_ADS_API_BASE, DEFAULT_GOOGLE_ADS_API_VERSION } from './youtube-ads.js';
 import { loadYouTubeAdCreativeMap, productCodesFromText } from './august-product-restore.js';
 import { isKbongText, KBONG_PRODUCT_CODE } from './kbong.js';
-import { loadYouTubeOwnerTokens, refreshAndVerifyOwner } from './youtube-owner-moderation.js';
+import { loadYouTubeOwnerTokens, OWNER_PUBLIC_AUDIT_STRONG_ACTOR, refreshAndVerifyOwner } from './youtube-owner-moderation.js';
+import { isHumanReviewOnlyCategory } from './human-review-category.js';
 import { ownerThreadRoute } from './youtube-owner-channel-run.js';
 import { classifyTargetsBatched, isLlmDeferred } from './hybrid-classify.js';
 import { suppressLowConfidenceOwnerRisks } from './youtube-owner-risk.js';
@@ -267,7 +269,7 @@ export async function loadBotPublishedIds(config, ids, fetchImpl) {
 
 // 'hold'로 적재해 15분 자동숨김(pending-hide)에서 빠지게 한다. 사람이 [숨김]을 눌러야 decision=hide.
 // 봇이 공개했던 댓글은 decision=manual_required(24시간 자동 숨김 대상도 아님).
-export function auditAlertRow(config, target, comment, fingerprint, slackTs, classifierHash, nowIso, { botPublished = false } = {}) {
+export function auditAlertRow(config, target, comment, fingerprint, slackTs, classifierHash, nowIso, { botPublished = false, strongConfirmed = false } = {}) {
   return {
     fingerprint,
     platform: 'youtube',
@@ -287,7 +289,7 @@ export function auditAlertRow(config, target, comment, fingerprint, slackTs, cla
     author_channel_id: String(comment.authorChannelId || '') || null,
     author_display_name: String(comment.authorDisplayName || comment.username || '') || null,
     review_decision: botPublished ? BOT_PUBLISHED_DECISION : 'hold',
-    reviewed_by: PUBLIC_AUDIT_ACTOR,
+    reviewed_by: strongConfirmed && !botPublished ? OWNER_PUBLIC_AUDIT_STRONG_ACTOR : PUBLIC_AUDIT_ACTOR,
     reviewed_at: nowIso,
   };
 }
@@ -306,7 +308,7 @@ async function loadOpenAuditCardIds(config, fetchImpl) {
   const ids = new Set();
   for (let offset = 0; ; offset += 1000) {
     const url = `${config.supabaseUrl}/rest/v1/negative_comment_alerts?select=comment_id`
-      + `&reviewed_by=eq.${PUBLIC_AUDIT_ACTOR}&review_decision=in.(hold,${BOT_PUBLISHED_DECISION})&order=id.asc&offset=${offset}&limit=1000`;
+      + `&reviewed_by=in.(${PUBLIC_AUDIT_ACTOR},${OWNER_PUBLIC_AUDIT_STRONG_ACTOR})&review_decision=in.(hold,${BOT_PUBLISHED_DECISION})&order=id.asc&offset=${offset}&limit=1000`;
     const response = await fetchImpl(url, { headers: sbHeaders(config) });
     if (!response.ok) throw new Error(`negative_comment_alerts read failed (${response.status})`);
     const rows = await response.json();
@@ -325,6 +327,9 @@ function auditFingerprint(kind, key) {
   return createHash('sha256').update(`owner-public-audit-${kind}-v1|${key}`).digest('hex');
 }
 
+// 정밀 판정(강한 모델)이 부정으로 확인했을 때 hybrid-classify가 붙이는 엔진 이름.
+const STRONG_ENGINE = 'llm-strong-owned';
+
 export async function loadAuditVerdicts(config, entries, classifierHash, fetchImpl = fetch) {
   const final = new Set();
   const stale = new Set();
@@ -338,6 +343,7 @@ export async function loadAuditVerdicts(config, entries, classifierHash, fetchIm
       items.push({ index: `final|${key}`, fingerprint: auditFingerprint('final', key) });
       items.push({ index: `pending|${key}`, fingerprint: auditFingerprint('pending', key) });
       items.push({ index: `confirmed|${key}`, fingerprint: auditFingerprint('confirmed', key) });
+      items.push({ index: `strong|${key}`, fingerprint: auditFingerprint('strong', key) });
     }
   }
   // 같은 정책(해시) 판정만 final. 지난 정책 판정은 stale(회차당 상한만큼 다시 봄). 1차만 끝난 pending은
@@ -346,8 +352,12 @@ export async function loadAuditVerdicts(config, entries, classifierHash, fetchIm
   for (const [index, hit] of hits) {
     const [kind, key] = String(index).split('|');
     if (kind === 'final') (hit.carriedFromHash ? stale : final).add(key);
-    else if (kind === 'confirmed') {
-      if (!hit.carriedFromHash) confirmed.set(key, { alert: true, category: hit.category, reason: hit.reason, priority: hit.priority });
+    else if (kind === 'confirmed' || kind === 'strong') {
+      if (hit.carriedFromHash || (kind === 'confirmed' && confirmed.has(key))) continue;
+      confirmed.set(key, {
+        alert: true, category: hit.category, reason: hit.reason, priority: hit.priority,
+        engine: kind === 'strong' ? STRONG_ENGINE : 'audit-confirmed',
+      });
     } else pending.set(key, { alert: hit.alert === true, category: hit.category, reason: hit.reason, priority: hit.priority });
   }
   for (const key of final) { pending.delete(key); stale.delete(key); }
@@ -519,7 +529,7 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
       const key = auditKey(entry.target, comment);
       const confirmed = auditCache.confirmed.get(key);
       if (confirmed) {
-        waitingCards.push({ target: entry.target, comment: { ...comment, risk: { ...confirmed, entity: { matched: true }, engine: 'audit-confirmed' } } });
+        waitingCards.push({ target: entry.target, comment: { ...comment, risk: { ...confirmed, entity: { matched: true } } } });
         continue;
       }
       if (auditCache.final.has(key)) { summary.auditCached += 1; continue; }
@@ -587,7 +597,7 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   // 카드 상한을 넘긴 확정 부정은 남겨 둔다. 안 남기면 다음 회차가 같은 댓글에 승격 예산을 또 쓴다(12-22 21건).
   for (const { target, comment } of flagged.slice(Math.max(0, Number(config.publicAuditMaxCards)))) {
     const { risk, ...clean } = comment;
-    verdictRows.push({ kind: 'confirmed', target, comment: clean, result: risk });
+    verdictRows.push({ kind: risk.engine === STRONG_ENGINE ? 'strong' : 'confirmed', target, comment: clean, result: risk });
   }
   if (!config.publicAuditDryRun) {
     summary.auditVerdictsStored = await storeAuditVerdicts(config, verdictRows, classifierHash, fetchImpl);
@@ -620,14 +630,17 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   const nowIso = new Date(now).toISOString();
   // 조회 실패면 카드를 막지 않고 기존 경로(hold)로 둔다 — 최악은 오늘처럼 24시간 뒤 사람에게 넘어가는 것.
   let botPublished = new Set();
+  let botPublishedKnown = true;
   if (!config.publicAuditDryRun && flagged.length) {
     try {
       botPublished = await loadBotPublishedIds(config, flagged.map((item) => item.comment.id), fetchImpl);
     } catch (error) {
+      botPublishedKnown = false; // 봇이 공개했던 댓글일 수 있으니 바로 숨기지 않고 24시간 경로로 둔다
       summary.errors.push(`승인 봇 공개 여부 확인 실패: ${String(error.message || error).slice(0, 120)}`);
     }
   }
   summary.botPublishedFlagged = 0;
+  summary.autoHideQueued = 0;
   for (const item of flagged) {
     if (config.publicAuditDryRun) {
       console.error(`[owner-public-audit:dry-flag] ${item.target.youtubeVideoId} ${item.comment.id} engine=${item.comment.risk.engine || ''} category=${item.comment.risk.category || ''}`);
@@ -643,14 +656,19 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
     const threadTs = threads.get(route.scopeKey);
     if (!threadTs) throw new Error('재감사 카드 스레드 확보 실패 — 최상위 게시로 폴백하지 않음');
     const isBotPublished = botPublished.has(String(item.comment.id));
+    const humanOnly = isHumanReviewOnlyCategory(item.comment.risk.category);
+    const strongConfirmed = item.comment.risk.engine === STRONG_ENGINE && botPublishedKnown && !isBotPublished && !humanOnly;
     const prefix = isBotPublished
       ? '[매일 재감사 · 봇이 이미 공개한 댓글이라 봇이 숨길 수 없음 → 지울지 판단해 주세요. 지우려면 스튜디오에서 이 댓글만 삭제(되돌릴 수 없음), 둬도 되면 [승인]]'
-      : '[매일 재감사·자동 숨김 안 함, 확인 후 숨김]';
+      : strongConfirmed ? '[매일 재감사 · 정밀 판정까지 부정 → 봇이 곧 자동으로 숨깁니다]'
+        : humanOnly ? '[매일 재감사 · 자동 숨김 안 함, 숨길지 판단해 주세요]'
+          : '[매일 재감사 · 24시간 안에 처리하지 않으면 자동으로 숨깁니다]';
     const comment = { ...item.comment, risk: { ...item.comment.risk, reason: `${prefix} ${item.comment.risk.reason || ''}`.trim() } };
     const slack = await sendAlert(config, item.target, comment, fetchImpl, threadTs);
     const fingerprint = commentFingerprint(item.target, comment);
-    await insertAuditAlert(config, auditAlertRow(config, item.target, comment, fingerprint, slack.ts, classifierHash, nowIso, { botPublished: isBotPublished }), fetchImpl);
+    await insertAuditAlert(config, auditAlertRow(config, item.target, comment, fingerprint, slack.ts, classifierHash, nowIso, { botPublished: isBotPublished, strongConfirmed }), fetchImpl);
     if (isBotPublished) summary.botPublishedFlagged += 1;
+    if (strongConfirmed) summary.autoHideQueued += 1;
     summary.cardsPosted += 1;
   }
   return summary;

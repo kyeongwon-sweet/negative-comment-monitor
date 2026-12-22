@@ -66,7 +66,7 @@ const BASE = {
   geminiKey: 'k', ownedBrandEscalationModel: 'gemini-3.5-flash-lite', slackPostMinIntervalMs: 0,
 };
 
-test('재감사: 부정은 카드+hold 행으로만 올리고 절대 숨기지 않는다, 채널 본인·이미 판정된 댓글 제외', async () => {
+test('재감사: 부정은 카드+hold 행으로 올리고 이 잡이 직접 숨기지 않는다(정밀 판정 부정은 바로 숨김 대상 표시), 채널 본인·이미 판정된 댓글 제외', async () => {
   const { fetchImpl, calls, classifier } = world({ alerted: ['decided'] });
   const summary = await runPublicAudit(BASE, fetchImpl, Date.parse('2026-10-30T02:00:00Z'), classifier, NO_ADS);
   assert.equal(summary.flagged, 1);
@@ -78,9 +78,11 @@ test('재감사: 부정은 카드+hold 행으로만 올리고 절대 숨기지 �
   assert.equal(calls.hides, 0, '재감사는 숨김 API를 부르지 않는다');
   assert.equal(calls.cards.length, summary.cardsPosted);
   for (const row of calls.rows) {
-    assert.equal(row.review_decision, 'hold', '15분 자동숨김(pending-hide)이 가져가지 않도록 hold');
-    assert.equal(row.reviewed_by, PUBLIC_AUDIT_ACTOR);
+    assert.equal(row.review_decision, 'hold');
+    assert.equal(row.reviewed_by, 'owner-public-audit-strong', '정밀 판정까지 부정 → 다음 숨김 회차 대상');
   }
+  assert.equal(summary.autoHideQueued, 1);
+  assert.match(JSON.stringify(calls.cards[0]), /봇이 곧 자동으로 숨깁니다/);
   assert.ok(calls.cards.every((card) => card.thread_ts === '111.222'), '최상위 단독 카드 금지');
 });
 
@@ -175,7 +177,7 @@ test('productFromAdCreative: 코드 우선, 제과·파인트 단어, 상품이 
 test('재감사 미처리(hold) 카드 중 아직 공개 중인 댓글 수를 센다(남은 부정댓글 확인용)', async () => {
   const base = world({ alerted: ['decided'] });
   const fetchImpl = async (url, init = {}) => {
-    if (String(url).includes('reviewed_by=eq.owner-public-audit')) {
+    if (String(url).includes('reviewed_by=in.(owner-public-audit,owner-public-audit-strong)')) {
       return { ok: true, status: 200, json: async () => [{ comment_id: 'decided' }, { comment_id: 'gone-already-hidden' }] };
     }
     return base.fetchImpl(url, init);
@@ -212,6 +214,7 @@ test('재감사: 승인 봇 원장 조회가 실패하면 카드는 막지 않�
   const summary = await runPublicAudit(BASE, fetchImpl, Date.parse('2026-10-30T02:00:00Z'), classifier, NO_ADS);
   assert.equal(summary.cardsPosted, 1);
   assert.equal(calls.rows[0].review_decision, 'hold');
+  assert.equal(calls.rows[0].reviewed_by, PUBLIC_AUDIT_ACTOR, '봇이 공개했는지 모르면 바로 숨기지 않는다');
   assert.ok(summary.errors.some((e) => e.includes('승인 봇 공개 여부 확인 실패')));
 });
 
@@ -451,4 +454,20 @@ test('12-22 재발방지: 카드 상한에 밀린 확정 부정은 다음 회차
   assert.equal(calls.length, 0, '다시 판정하지 않는다');
   assert.equal(s2.auditWaitingCards, s1.cardsCapped);
   assert.equal(s2.cardsPosted, s1.cardsCapped);
+  const actors = Object.fromEntries(w2.calls.rows.map((r) => [r.comment_id, r.reviewed_by]));
+  assert.deepEqual(actors, { 'bad.r': 'owner-public-audit-strong', decided: PUBLIC_AUDIT_ACTOR }, '밀린 카드도 정밀 판정 여부를 잃지 않는다');
+});
+
+test('12-22 자동 숨김: 정밀 판정을 거치지 않은 부정(키워드 안전망)과 타 브랜드 언급은 바로 숨김 대상이 아니다', async () => {
+  const t = Date.parse('2026-12-22T02:00:00Z');
+  // 'decided'(광고 지겹다)는 LLM이 정상으로 봐도 키워드 안전망이 부정으로 올린다.
+  const w1 = world({ alerted: ['bad'] });
+  await runPublicAudit(BASE, w1.fetchImpl, t, w1.classifier, NO_ADS);
+  assert.deepEqual(w1.calls.rows.map((r) => [r.comment_id, r.reviewed_by]), [['decided', PUBLIC_AUDIT_ACTOR]]);
+  assert.match(JSON.stringify(w1.calls.cards[0]), /24시간 안에 처리하지 않으면/);
+  const w2 = world({ alerted: ['decided'] });
+  const brand = async (items) => items.map((i) => (i.text.includes('싸가지')
+    ? { alert: true, category: '타 브랜드 언급', reason: 'x', priority: 'normal' } : { alert: false, category: '정상', reason: '', priority: 'normal' }));
+  await runPublicAudit(BASE, w2.fetchImpl, t, brand, NO_ADS);
+  for (const row of w2.calls.rows) assert.notEqual(row.reviewed_by, 'owner-public-audit-strong');
 });
