@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OTHER_BRAND_MENTION_CATEGORY, isHumanReviewOnlyCategory } from '../src/human-review-category.js';
 import { classifyCommentsLLM } from '../src/llm.js';
-import { classifyCommentsHybrid } from '../src/hybrid-classify.js';
+import { classifyCommentsHybrid, hasClearProfanity } from '../src/hybrid-classify.js';
 import { loadActionableAwarenessAlerts } from '../src/awareness-auto-hide.js';
 import { groupAlertsByOwner } from '../src/youtube-owner-moderation.js';
 import { buildAlertBlocks } from '../src/slack.js';
@@ -148,4 +148,77 @@ test('틱톡 일괄 숨김 도구도 미결 타 브랜드 언급은 건드리지
     { id: 3, category: '타 브랜드 언급', review_decision: 'hide' },
   ]);
   assert.deepEqual(rows.map((row) => row.id), [1, 3]);
+});
+
+// 12-22 사용자 결정: 욕이 섞인 광고 댓글은 다른 브랜드 이름이 나와도 봇이 바로 숨긴다(실제 12-21 'ㅅㅂ 양파링 자꾸떠' 사례).
+test('바로 숨길 욕은 뜻이 갈리지 않는 것만 잡는다', () => {
+  for (const text of [
+    'ㅅㅂ 양파링 자꾸떠',
+    'ㅋㅋㅅㅂ 메로나가 낫지',
+    '아 씨발 메로나나 먹을래',
+    '시발 이게 뭐야 빠삐코 줘',
+    '병신같은 광고 메로나 사먹음',
+    '좆같네 설레임이나 먹자',
+    '닥쳐 메로나나 먹어',
+    'ㅂㅅ 같은 광고',
+  ]) assert.equal(hasClearProfanity(text), true, text);
+  for (const text of [
+    '올때 메로나',
+    '수박바 씨 발라 먹는 맛',
+    '출시발표 언제해요 메로나도 기다림',
+    '출시 발표 언제해요',
+    '시발점은 메로나였지',
+    '새끼손가락만한 메로나',
+    '메로나 사러 갔는데 편의점 불 꺼져 있었음',
+    '개새우깡 맛있음',
+    'ㅇㅈㄹㅇ 메로나 최고',
+    'ㅇㅈ ㄹㅇ 메로나',
+    '여름이 닥쳐오니 메로나 생각나',
+    '엿 먹고 싶다',
+    '미친 맛이다 메로나보다 낫네',
+    '',
+    null,
+  ]) assert.equal(hasClearProfanity(text), false, String(text));
+});
+
+test('욕이 섞인 광고 댓글은 타 브랜드 언급이어도 욕설로 보고 봇이 숨긴다. 광고가 아닌 지면은 그대로다', async () => {
+  const llm = async (items) => items.map(() => ({ alert: true, category: '타 브랜드 언급', reason: '타 제품을 언급하며 광고 흐름 방해', priority: 'normal' }));
+  const [swear, seeds, plain] = await classifyCommentsHybrid(
+    [{ text: 'ㅅㅂ 양파링 자꾸떠' }, { text: '수박바 씨 발라 먹는 맛' }, { text: '올때 메로나' }],
+    { brandName: '라라스윗', source: 'meta_ads', awarenessAdScope: true },
+    { anthropicKey: 'key' },
+    llm,
+  );
+  assert.equal(swear.alert, true);
+  assert.equal(swear.category, '욕설/비속어');
+  assert.equal(swear.priority, 'high');
+  assert.equal(swear.humanReviewOnly, false);
+  assert.equal(swear.otherBrandProfanityGuard, true);
+  assert.equal(swear.reason, '욕설 포함 · 타 제품을 언급하며 광고 흐름 방해');
+  assert.equal(isHumanReviewOnlyCategory(swear.category), false);
+  for (const risk of [seeds, plain]) {
+    assert.equal(risk.alert, true);
+    assert.equal(risk.category, '타 브랜드 언급');
+    assert.equal(risk.humanReviewOnly, true);
+    assert.equal(risk.otherBrandProfanityGuard, undefined);
+  }
+
+  const [ytSwear] = await classifyCommentsHybrid(
+    [{ text: '씨발 빠삐코가 낫다' }],
+    { brandName: '라라스윗', source: 'youtube_ads', ownedChannelBrandHostilityScope: true, awarenessAdScope: true },
+    { anthropicKey: 'key' },
+    llm,
+  );
+  assert.equal(ytSwear.category, '욕설/비속어');
+  assert.equal(ytSwear.humanReviewOnly, false);
+
+  const [satellite] = await classifyCommentsHybrid(
+    [{ text: 'ㅅㅂ 메로나가 낫지' }],
+    { brandName: '라라스윗', fullContextReview: true },
+    { anthropicKey: 'key' },
+    llm,
+  );
+  assert.equal(satellite.alert, false);
+  assert.equal(satellite.otherBrandOutsideAdsGuard, true);
+  assert.equal(satellite.otherBrandProfanityGuard, undefined);
 });

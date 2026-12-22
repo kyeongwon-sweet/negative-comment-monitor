@@ -13,6 +13,18 @@ import { isAdCommentSource } from './routing.js';
 import { OTHER_BRAND_MENTION_CATEGORY, isHumanReviewOnlyCategory } from './human-review-category.js';
 import { isHighConfidenceOwnerRisk } from './youtube-owner-risk.js';
 
+// 12-22 사용자 결정: 욕이 섞인 광고 댓글은 다른 브랜드 이름이 나와도 사람 판단 카드로 넘기지 않고
+// 예전처럼 봇이 숨긴다. 여기서 '바로 숨김'을 정하므로 뜻이 갈리지 않는 욕만 쓴다
+// (keywords.js의 PROFANITY_KEYWORDS는 LLM 문맥 판정으로 보내는 넓은 목록이라 그대로 쓰지 않는다).
+// - 띄어쓰기를 지우지 않는다: '수박바 씨 발라 먹는 맛', '출시 발표'가 욕으로 붙지 않게.
+// - '출시발표·시발점', '닥쳐오다'는 뺀다. 'ㅈㄹ'('ㅇㅈㄹㅇ'), '새끼'(새끼손가락), '꺼져'(불 꺼져),
+//   '개새'(개새우깡), '엿먹'(엿 먹기), '개같'처럼 뜻이 갈리는 말은 넣지 않는다. 이런 댓글은 지금처럼 사람 카드로 간다.
+const AD_CLEAR_PROFANITY = /ㅅㅂ|ㅆㅂ|ㅂㅅ|ㅅㄲ|씨발|씨팔|(?<!출)시발(?!점)|병신|지랄|좆|ㅈ같|미친놈|미친년|개새끼|닥쳐(?![오온왔올])/;
+
+export function hasClearProfanity(text) {
+  return AD_CLEAR_PROFANITY.test(String(text || '').normalize('NFC'));
+}
+
 // 사람이 오탐(false_positive)으로 표시한 지문의 강제 정상 결과(분류기 해시와 무관하게 최우선).
 function humanFalsePositiveResult() {
   return { alert: false, category: '정상댓글', priority: 'none', entity: { matched: true }, engine: 'human-fp', reason: '사람 오탐 판정(false_positive)' };
@@ -480,9 +492,23 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
     const awarenessAd = entries[e]?.target?.awarenessAdScope === true;
     prepared[e].out.forEach((risk, index) => {
       if (!risk || risk.alert !== true || !isHumanReviewOnlyCategory(risk.category)) return;
-      prepared[e].out[index] = awarenessAd
-        ? { ...risk, category: OTHER_BRAND_MENTION_CATEGORY, priority: 'normal', humanReviewOnly: true }
-        : { ...risk, alert: false, otherBrandOutsideAdsGuard: true };
+      if (!awarenessAd) {
+        prepared[e].out[index] = { ...risk, alert: false, otherBrandOutsideAdsGuard: true };
+        return;
+      }
+      // 12-22 사용자 결정: 욕이 섞이면 다른 브랜드 이름이 나와도 사람 판단이 아니라 욕설로 보고 봇이 숨긴다.
+      if (hasClearProfanity(entries[e]?.comments?.[index]?.text)) {
+        prepared[e].out[index] = {
+          ...risk,
+          category: '욕설/비속어',
+          priority: 'high',
+          reason: risk.reason ? `욕설 포함 · ${risk.reason}` : '욕설 포함',
+          humanReviewOnly: false,
+          otherBrandProfanityGuard: true,
+        };
+        return;
+      }
+      prepared[e].out[index] = { ...risk, category: OTHER_BRAND_MENTION_CATEGORY, priority: 'normal', humanReviewOnly: true };
     });
   }
 
