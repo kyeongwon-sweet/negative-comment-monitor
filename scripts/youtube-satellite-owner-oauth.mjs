@@ -6,13 +6,14 @@ import path from 'node:path';
 import {
   buildYouTubeOwnerAuthorizationUrl,
   resolveSatelliteChannel,
+  YOUTUBE_OAUTH_ONLY_CHANNELS,
   YOUTUBE_SATELLITE_CHANNELS,
 } from '../src/youtube-satellite-oauth.js';
 
 const requested = String(process.env.YOUTUBE_SATELLITE_CHANNEL || process.argv[2] || '').trim();
 const channel = resolveSatelliteChannel(requested);
 if (!channel) {
-  throw new Error(`YOUTUBE_SATELLITE_CHANNEL must be one of: ${YOUTUBE_SATELLITE_CHANNELS.map((item) => item.name).join(', ')}`);
+  throw new Error(`YOUTUBE_SATELLITE_CHANNEL must be one of: ${[...YOUTUBE_SATELLITE_CHANNELS, ...YOUTUBE_OAUTH_ONLY_CHANNELS].map((item) => item.name).join(', ')}`);
 }
 
 const redirectUri = String(process.env.GOOGLE_OAUTH_REDIRECT_URI || 'http://127.0.0.1:53682').trim();
@@ -26,6 +27,8 @@ const outputPath = String(process.env.YOUTUBE_OWNER_OAUTH_CAPTURE
   || path.join(tmpdir(), 'negative-comment-youtube-satellite-oauth.json')).trim();
 const authorizationUrl = buildYouTubeOwnerAuthorizationUrl({ clientId, redirectUri, state });
 
+// 사람이 동의 화면을 누를 때까지 기다리는 시간(기본 10분, 최대 120분).
+const waitMinutes = Math.max(1, Math.min(120, Number(process.env.YOUTUBE_OAUTH_WAIT_MINUTES) || 10));
 let settled = false;
 const timeout = setTimeout(() => {
   if (settled) return;
@@ -33,7 +36,7 @@ const timeout = setTimeout(() => {
   server.close();
   console.error('[youtube-satellite-oauth] timed out waiting for consent');
   process.exitCode = 1;
-}, 10 * 60 * 1000);
+}, waitMinutes * 60 * 1000);
 
 const server = createServer(async (request, response) => {
   const incoming = new URL(request.url || '/', redirectUri);

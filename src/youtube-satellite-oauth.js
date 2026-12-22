@@ -10,10 +10,16 @@ export const YOUTUBE_SATELLITE_CHANNELS = Object.freeze([
   { name: '이걸몰라?', handle: '@whydontuknow2424', channelId: 'UCQRxcMlnRXUHP5lHRmhcjdA' },
 ]);
 
+// OAuth만 저장하는 채널. 위 위성 목록에 넣으면 전체 감시·재감사까지 켜지므로 따로 둔다.
+// 라라스윗 공식: 여기 올라간 유튜브 광고의 부정댓글 숨김용(2026-12-22 사용자 요청).
+export const YOUTUBE_OAUTH_ONLY_CHANNELS = Object.freeze([
+  { name: '라라스윗', handle: '@lalasweet_icecream', channelId: 'UCX2I_BgPbOaiKnXjMu_M5aQ' },
+]);
+
 export function resolveSatelliteChannel(value) {
   const needle = String(value || '').trim().toLowerCase();
   if (!needle) return null;
-  return YOUTUBE_SATELLITE_CHANNELS.find((channel) => [
+  return [...YOUTUBE_SATELLITE_CHANNELS, ...YOUTUBE_OAUTH_ONLY_CHANNELS].find((channel) => [
     channel.name.toLowerCase(),
     channel.handle.toLowerCase(),
     channel.handle.slice(1).toLowerCase(),

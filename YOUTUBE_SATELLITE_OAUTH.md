@@ -31,3 +31,7 @@ node scripts/youtube-satellite-owner-oauth-submit.mjs
 제출 도구는 인증 코드를 표준입력으로 임시 GitHub Actions Secret에 전송하고 `youtube-owner-oauth-exchange.yml`을 실행한다. Actions가 `channels.list(mine=true)`의 channel ID를 표와 대조하며, 다른 채널이면 토큰을 저장하지 않는다. 성공 토큰은 Supabase `meta_tokens`의 `youtube_owner:<channel-id>`로 저장된다. 실행 종료 시 임시 Actions Secret과 로컬 인증코드 파일을 항상 삭제한다. 인증 코드·access token·refresh token은 로그에 출력하지 않는다.
 
 각 채널마다 명령의 채널명만 바꾸어 반복한다. OAuth 동의가 없는 채널과 TikTok 위성, 협찬 제3자 채널은 알림만 유지되고 자동숨김되지 않는다.
+
+## 연결 전용 채널
+
+라라스윗 공식(`@lalasweet_icecream`, `UCX2I_BgPbOaiKnXjMu_M5aQ`)은 `YOUTUBE_OAUTH_ONLY_CHANNELS`에 있다. 등록 절차는 같지만(`YOUTUBE_SATELLITE_CHANNEL='라라스윗'`) 전체 감시·재감사 대상은 아니고, 이 채널에 올라간 유튜브 광고의 부정댓글 숨김에만 쓴다. 동의에 시간이 걸리면 `YOUTUBE_OAUTH_WAIT_MINUTES`(최대 120)로 대기 시간을 늘린다.
