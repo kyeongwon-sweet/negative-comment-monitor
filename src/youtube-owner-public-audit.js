@@ -329,13 +329,15 @@ export async function loadAuditVerdicts(config, entries, classifierHash, fetchIm
   const final = new Set();
   const stale = new Set();
   const pending = new Map();
-  if (!classifierHash) return { final, stale, pending };
+  const confirmed = new Map();
+  if (!classifierHash) return { final, stale, pending, confirmed };
   const items = [];
   for (const entry of entries) {
     for (const comment of entry.comments) {
       const key = auditKey(entry.target, comment);
       items.push({ index: `final|${key}`, fingerprint: auditFingerprint('final', key) });
       items.push({ index: `pending|${key}`, fingerprint: auditFingerprint('pending', key) });
+      items.push({ index: `confirmed|${key}`, fingerprint: auditFingerprint('confirmed', key) });
     }
   }
   // 같은 정책(해시) 판정만 final. 지난 정책 판정은 stale(회차당 상한만큼 다시 봄). 1차만 끝난 pending은
@@ -344,11 +346,13 @@ export async function loadAuditVerdicts(config, entries, classifierHash, fetchIm
   for (const [index, hit] of hits) {
     const [kind, key] = String(index).split('|');
     if (kind === 'final') (hit.carriedFromHash ? stale : final).add(key);
-    else pending.set(key, { alert: hit.alert === true, category: hit.category, reason: hit.reason, priority: hit.priority });
+    else if (kind === 'confirmed') {
+      if (!hit.carriedFromHash) confirmed.set(key, { alert: true, category: hit.category, reason: hit.reason, priority: hit.priority });
+    } else pending.set(key, { alert: hit.alert === true, category: hit.category, reason: hit.reason, priority: hit.priority });
   }
   for (const key of final) { pending.delete(key); stale.delete(key); }
   for (const key of pending.keys()) stale.delete(key);
-  return { final, stale, pending };
+  return { final, stale, pending, confirmed };
 }
 
 export async function storeAuditVerdicts(config, rows, classifierHash, fetchImpl = fetch) {
@@ -508,10 +512,16 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   // 다 쓰므로, 회차당 상한만큼만 1차로 다시 보고 나머지는 다음 회차로 미룬다(며칠에 걸쳐 새 정책으로 수렴).
   const staleMax = Math.max(0, Math.floor(Number(config.publicAuditStaleRecheckMax ?? 400)));
   const toJudge = [];
+  const waitingCards = []; // 지난 회차에 부정으로 확정됐지만 카드 상한에 밀린 댓글 → 판정 없이 바로 카드
   for (const entry of fresh) {
     const comments = [];
     for (const comment of entry.comments) {
       const key = auditKey(entry.target, comment);
+      const confirmed = auditCache.confirmed.get(key);
+      if (confirmed) {
+        waitingCards.push({ target: entry.target, comment: { ...comment, risk: { ...confirmed, entity: { matched: true }, engine: 'audit-confirmed' } } });
+        continue;
+      }
       if (auditCache.final.has(key)) { summary.auditCached += 1; continue; }
       if (auditCache.stale.has(key)) {
         if (summary.auditStaleRechecked >= staleMax) { summary.auditStaleDeferred += 1; continue; }
@@ -527,21 +537,25 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   }
   // 12-21 재발방지: 판정 대상이 3,400개면 1차 LLM(1.5초 간격)·승격만으로 30분 제한을 넘겨 회차가 취소되고,
   // 취소되면 결과 저장(맨 끝)도 못 해 다음 회차가 또 처음부터 → 영원히 취소된다. 회차당 판정 개수에 상한을 두고
-  // 나머지는 다음 회차로 미룬다(저장 덕에 매 회차 줄어든다). 순서: 승격만 남은 것 → 새 댓글 → 지난 정책 재확인.
+  // 나머지는 다음 회차로 미룬다(저장 덕에 매 회차 줄어든다). 순서: 새 댓글 → 지난 정책 재확인.
+  // 12-22: 승격만 남은 댓글(preset)은 1차 LLM을 안 쓰므로 상한에서 뺀다. 상한에 넣고 맨 앞에 뒀더니 회차마다 쌓여
+  // 새 댓글 자리를 먹었다(1,200개가 차면 새 댓글을 영영 못 봄). 승격은 예산과 판정 마감이 따로 막는다.
   const judgeMax = Math.max(1, Math.floor(Number(config.publicAuditMaxJudgePerRun ?? 1200)));
-  const rank = (comment) => (comment.auditPresetResult ? 0 : comment.auditStaleRecheck ? 2 : 1);
+  const rank = (comment) => (comment.auditStaleRecheck ? 1 : 0);
   const flatJudge = toJudge.flatMap((entry, e) => entry.comments.map((comment, i) => ({ e, i, comment })))
+    .filter((x) => !x.comment.auditPresetResult)
     .sort((a, b) => rank(a.comment) - rank(b.comment) || a.e - b.e || a.i - b.i);
   summary.auditJudgeDeferred = Math.max(0, flatJudge.length - judgeMax);
   if (summary.auditJudgeDeferred) {
     const keep = new Set(flatJudge.slice(0, judgeMax).map((x) => `${x.e}|${x.i}`));
     for (let e = toJudge.length - 1; e >= 0; e -= 1) {
-      toJudge[e] = { ...toJudge[e], comments: toJudge[e].comments.filter((_, i) => keep.has(`${e}|${i}`)) };
+      toJudge[e] = { ...toJudge[e], comments: toJudge[e].comments.filter((comment, i) => comment.auditPresetResult || keep.has(`${e}|${i}`)) };
       if (!toJudge[e].comments.length) toJudge.splice(e, 1);
     }
   }
   summary.reviewed = toJudge.reduce((sum, e) => sum + e.comments.length, 0);
-  if (!toJudge.length) return summary;
+  summary.auditWaitingCards = waitingCards.length;
+  if (!toJudge.length && !waitingCards.length) return summary;
 
   const llmStats = {};
   const deadlineMinutes = Number(config.publicAuditJudgeDeadlineMinutes || 0);
@@ -549,7 +563,7 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   console.error(`[owner-public-audit:stage] judge start comments=${summary.reviewed} cached=${summary.auditCached} preset=${summary.auditPresetReused} deferred_by_cap=${summary.auditJudgeDeferred} elapsed_s=${Math.round((Date.now() - startedAt) / 1000)}`);
   const risksPerEntry = await classifyTargetsBatched(toJudge, classifyConfig, classifier, llmStats, fetchImpl);
   console.error(`[owner-public-audit:stage] judge done elapsed_s=${Math.round((Date.now() - startedAt) / 1000)} deadline_skipped=${(llmStats.deadlineSkippedComments || 0) + (llmStats.deadlineSkippedEscalations || 0)}`);
-  const flagged = [];
+  const flagged = [...waitingCards];
   const verdictRows = [];
   toJudge.forEach(({ target, comments }, e) => {
     const risks = risksPerEntry[e] || [];
@@ -559,13 +573,22 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
       const { auditPresetResult, auditStaleRecheck, ...clean } = comments[i];
       if (risk?.alert === true) { flagged.push({ target, comment: { ...clean, risk } }); return; }
       const raw = risks[i];
-      if (!raw || isLlmDeferred(raw)) return; // 보류는 다음 회차에 다시 판정
+      if (raw?.escalationPendingResult) { // 1차 부정 + 승격 밀림 → 다음 회차엔 승격만
+        verdictRows.push({ kind: 'pending', target, comment: clean, result: raw.escalationPendingResult });
+        return;
+      }
+      if (!raw || isLlmDeferred(raw)) return; // 1차도 못 본 보류는 다음 회차에 다시 판정
       // 1차 LLM만 보고 강한 모델 승격이 예산에 밀린 소유 댓글 → 1차 결과만 남겨 다음 회차엔 승격만 한다.
       const pending = raw.engine === 'llm' && raw.alert !== true && raw.ownedEscalationReviewed !== true
         && target?.ownedChannelBrandHostilityScope === true && auditStaleRecheck !== true;
       verdictRows.push({ kind: pending ? 'pending' : 'final', target, comment: clean, result: raw });
     });
   });
+  // 카드 상한을 넘긴 확정 부정은 남겨 둔다. 안 남기면 다음 회차가 같은 댓글에 승격 예산을 또 쓴다(12-22 21건).
+  for (const { target, comment } of flagged.slice(Math.max(0, Number(config.publicAuditMaxCards)))) {
+    const { risk, ...clean } = comment;
+    verdictRows.push({ kind: 'confirmed', target, comment: clean, result: risk });
+  }
   if (!config.publicAuditDryRun) {
     summary.auditVerdictsStored = await storeAuditVerdicts(config, verdictRows, classifierHash, fetchImpl);
     if (verdictRows.length && classifierHash && !summary.auditVerdictsStored) {

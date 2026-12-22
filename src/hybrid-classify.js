@@ -387,7 +387,11 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
           const current = prepared[entry].out[index];
           if (current?.alert !== true) continue;
           if (stats && deadlineRefs.has(ref)) stats.deadlineDeferredComments = (stats.deadlineDeferredComments || 0) + 1;
-          prepared[entry].out[index] = llmDeferredResult(current);
+          // 재감사는 이 1차 부정을 따로 남겨 다음 회차에 승격만 다시 한다(운영 캐시에는 여전히 저장하지 않음).
+          prepared[entry].out[index] = {
+            ...llmDeferredResult(current),
+            escalationPendingResult: { alert: true, category: current.category, reason: current.reason, priority: current.priority },
+          };
           deferredCacheFps.add(classificationCacheFingerprint(entries[entry].target, entries[entry].comments[index]));
           deferred += 1;
         }

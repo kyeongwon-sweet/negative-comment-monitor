@@ -383,3 +383,72 @@ test('12-21 재발방지: 판정 마감이 지나면 새 LLM 호출을 멈추고
   assert.ok(summary.deadlineDeferred > 0);
   assert.ok(!summary.errors.some((e) => e.includes('판정 보류')), summary.errors.join(' | '));
 });
+
+// 재감사 판정 기록 테이블을 메모리로 흉내 낸다(12-22 재발방지 테스트용).
+function withVerdictTable(fetchImpl, cache) {
+  return async (url, init = {}) => {
+    const u = decodeURIComponent(String(url));
+    if (!u.includes('comment_classification_cache')) return fetchImpl(url, init);
+    if (init.method === 'POST') {
+      for (const row of JSON.parse(init.body)) cache.set(`${row.fingerprint}|${row.classifier_hash}`, row);
+      return { ok: true, status: 201, json: async () => null, text: async () => '' };
+    }
+    const fps = u.match(/fingerprint=in\.\((.*)\)/)?.[1].split(',').map((v) => v.replace(/"/g, '')) || [];
+    return { ok: true, status: 200, json: async () => [...cache.values()].filter((r) => fps.includes(r.fingerprint)), text: async () => '' };
+  };
+}
+
+test('12-22 재발방지: 승격만 남은 댓글은 회차 상한을 먹지 않아 새 댓글이 밀려나지 않는다', async () => {
+  const cache = new Map();
+  const firstPass = [];
+  const classifier = async (items, cfg) => {
+    if (cfg.geminiQuotaClass === 'escalation') return null; // 승격 예산이 계속 없는 상황
+    firstPass.push(...items.map((i) => i.id));
+    return items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' }));
+  };
+  const t = Date.parse('2026-12-22T02:00:00Z');
+  const config = { ...BASE, publicAuditMaxJudgePerRun: 1 };
+  let last;
+  for (let run = 0; run < 3; run += 1) last = await runPublicAudit(config, withVerdictTable(world().fetchImpl, cache), t, classifier, NO_ADS);
+  assert.equal(new Set(firstPass).size, 3, '회차마다 새 댓글을 하나씩 본다');
+  assert.equal(firstPass.length, 3, '같은 댓글을 1차로 두 번 보지 않는다');
+  assert.equal(last.auditJudgeDeferred, 0);
+});
+
+test('12-22 재발방지: 1차 부정인데 승격이 밀린 댓글도 기록해 다음 회차엔 승격만 한다', async () => {
+  const cache = new Map();
+  const calls = [];
+  const make = (strongOk) => async (items, cfg) => {
+    const strong = cfg.geminiQuotaClass === 'escalation';
+    calls.push({ strong, ids: items.map((i) => i.id) });
+    if (strong && !strongOk) return null;
+    return items.map((i) => (i.id === 'bad.r' && !strong
+      ? { alert: true, category: '광고/바이럴 의심', reason: 'x', priority: 'normal' }
+      : { alert: false, category: '정상', reason: '', priority: 'normal' }));
+  };
+  const t = Date.parse('2026-12-22T02:00:00Z');
+  const s1 = await runPublicAudit(BASE, withVerdictTable(world().fetchImpl, cache), t, make(false), NO_ADS);
+  assert.ok(s1.deferred >= 1, '게이트가 막을 1차 부정은 보류');
+  calls.length = 0;
+  await runPublicAudit(BASE, withVerdictTable(world().fetchImpl, cache), t, make(true), NO_ADS);
+  assert.ok(!calls.some((c) => !c.strong && c.ids.includes('bad.r')), '1차를 다시 부르지 않는다');
+  assert.ok(calls.some((c) => c.strong && c.ids.includes('bad.r')), '승격은 한다');
+});
+
+test('12-22 재발방지: 카드 상한에 밀린 확정 부정은 다음 회차에 판정 없이 바로 카드가 된다', async () => {
+  const cache = new Map();
+  const calls = [];
+  const classifier = async (items) => { calls.push(...items.map((i) => i.id)); return items.map(() => ({ alert: true, category: '브랜드 적대/조롱', reason: 'x', priority: 'high' })); };
+  const t = Date.parse('2026-12-22T02:00:00Z');
+  const w1 = world();
+  const s1 = await runPublicAudit({ ...BASE, publicAuditMaxCards: 1 }, withVerdictTable(w1.fetchImpl, cache), t, classifier, NO_ADS);
+  assert.equal(s1.cardsPosted, 1);
+  assert.ok(s1.cardsCapped >= 1);
+  const carded = w1.calls.rows.flat().map((r) => r.comment_id);
+  calls.length = 0;
+  const w2 = world({ alerted: carded });
+  const s2 = await runPublicAudit(BASE, withVerdictTable(w2.fetchImpl, cache), t, classifier, NO_ADS);
+  assert.equal(calls.length, 0, '다시 판정하지 않는다');
+  assert.equal(s2.auditWaitingCards, s1.cardsCapped);
+  assert.equal(s2.cardsPosted, s1.cardsCapped);
+});
