@@ -95,6 +95,7 @@ function recordFailure(stats, failure) {
   // 내부 rolling 예산 거절은 공급자 장애가 아니다. 한 회차에 여러 번 나도(병렬 청크·승격 묶음) 전부 예산이면
   // '예상된 보류'로 본다(llm-health isExpectedBudgetDeferral). 12-16·12-17 공개 재감사가 예산 거절 3~6회로 degraded 오알림.
   if (failure.code === 'daily_budget') stats.budgetFailures = (stats.budgetFailures || 0) + 1;
+  if (failure.code === 'server') stats.serverFailures = (stats.serverFailures || 0) + 1;
   if (failure.kind === 'persistent') stats.persistentFailures = (stats.persistentFailures || 0) + 1;
   else stats.transientFailures = (stats.transientFailures || 0) + 1;
   stats.providerFailures ||= {};

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runPublicAudit, auditAlertRow, productFromAdCreative, PUBLIC_AUDIT_ACTOR } from '../src/youtube-owner-public-audit.js';
+import { runPublicAudit, judgingBacklog, auditAlertRow, productFromAdCreative, PUBLIC_AUDIT_ACTOR } from '../src/youtube-owner-public-audit.js';
 import { commentFingerprint } from '../src/dedup.js';
 import { actionDefinitions } from '../src/slack.js';
 
@@ -223,10 +223,10 @@ test('public audit workflow tracks a judging backlog when budget deferrals keep 
   const { readFileSync } = await import('node:fs');
   const workflow = readFileSync(new URL('../.github/workflows/youtube-owner-public-audit.yml', import.meta.url), 'utf8');
   const source = readFileSync(new URL('../src/youtube-owner-public-audit.js', import.meta.url), 'utf8');
-  assert.match(source, /budget_deferred=\$\{Number\(summary\.budgetDeferred \|\| 0\)\}/);
-  const step = workflow.split('- name: Record judging backlog (budget deferrals)')[1]?.split('- name: ')[0] || '';
+  assert.match(source, /judging_backlog=\$\{Number\(summary\.judgingBacklog \|\| 0\)\}/);
+  const step = workflow.split('- name: Record judging backlog')[1]?.split('- name: ')[0] || '';
   assert.ok(step, 'backlog step exists');
-  assert.match(step, /steps\.audit\.outputs\.budget_deferred == '0' && 'success' \|\| 'failure'/);
+  assert.match(step, /steps\.audit\.outputs\.judging_backlog == '0' && 'success' \|\| 'failure'/);
   assert.match(step, /AUXILIARY_HEALTH_KEY: youtube_owner_public_audit_backlog/);
   assert.match(step, /AUXILIARY_FAILURE_THRESHOLD: '4'/);
   assert.match(step, /run: node src\/record-auxiliary-outcome\.js/);
@@ -470,4 +470,69 @@ test('12-22 자동 숨김: 정밀 판정을 거치지 않은 부정(키워드 �
     ? { alert: true, category: '타 브랜드 언급', reason: 'x', priority: 'normal' } : { alert: false, category: '정상', reason: '', priority: 'normal' }));
   await runPublicAudit(BASE, w2.fetchImpl, t, brand, NO_ADS);
   for (const row of w2.calls.rows) assert.notEqual(row.reviewed_by, 'owner-public-audit-strong');
+});
+
+// 12-22 16:55: 구글 503 재시도로 1차가 판정 시간을 다 써 승격이 0건이 됐다.
+test('12-22 재발방지: 1차가 제 몫의 시간을 다 써도 승격은 남은 시간에 돈다', async (t) => {
+  const { classifyTargetsBatched } = await import('../src/hybrid-classify.js');
+  const target = { platform: 'youtube', url: 'https://www.youtube.com/watch?v=v1', productName: 'JD', ownedChannelBrandHostilityScope: true };
+  const comments = Array.from({ length: 400 }, (_, i) => ({ id: `c${i}`, text: `먹어봤는데 그냥 그래요 ${i}`, platform: 'youtube' }));
+  const judge = async (extra) => {
+    let clock = 1_000_000;
+    const mock = t.mock.method(Date, 'now', () => clock);
+    const stats = {};
+    const calls = { first: 0, strong: 0 };
+    await classifyTargetsBatched([{ target, comments }], {
+      geminiKey: 'k', ownedBrandEscalationModel: 'strong', classificationCacheReadOnly: true, classifyDeadlineAt: clock + 20 * 60_000, ...extra(clock),
+    }, async (items, cfg) => {
+      calls[cfg.geminiQuotaClass === 'escalation' ? 'strong' : 'first'] += 1;
+      clock += 5 * 60_000; // 503 재시도로 묶음마다 5분씩 걸리는 회차
+      return items.map(() => ({ alert: false, category: '정상댓글', reason: '', priority: 'none' }));
+    }, stats);
+    mock.mock.restore();
+    return { stats, calls };
+  };
+  const before = await judge(() => ({}));
+  assert.equal(before.calls.strong, 0, '사고 재현: 따로 나누지 않으면 승격 0건');
+  const after = await judge((now) => ({ classifyFirstPassDeadlineAt: now + 10 * 60_000 }));
+  assert.ok(after.calls.first > 0 && after.calls.strong > 0);
+  assert.ok(after.stats.ownedEscalationChecked > 0);
+});
+
+test('12-22: 재감사는 1차 판정에 남은 시간의 절반만 준다', async () => {
+  const seen = [];
+  const classifier = async (items, cfg) => { seen.push([cfg.classifyFirstPassDeadlineAt, cfg.classifyDeadlineAt]); return items.map(() => ({ alert: false, category: '정상', reason: '', priority: 'normal' })); };
+  const begin = Date.now();
+  await runPublicAudit({ ...BASE, publicAuditJudgeDeadlineMinutes: 20 }, world().fetchImpl, begin, classifier, NO_ADS);
+  const [first, all] = seen[0];
+  assert.ok(Math.abs((first - begin) - 10 * 60_000) < 5_000, '20분 중 10분');
+  assert.ok(Math.abs((all - begin) - 20 * 60_000) < 5_000);
+});
+
+test('12-22: 서버 과부하로 일부만 밀린 회차는 실패가 아니라 판정 밀림으로 센다 — 전부 실패·다른 오류는 그대로 실패', async () => {
+  const at = Date.parse('2026-12-22T08:00:00Z');
+  const run = (failure) => runPublicAudit(BASE, world().fetchImpl, at, async (items, cfg, _f, stats) => {
+    if (cfg.geminiQuotaClass !== 'escalation') { Object.assign(stats, failure); return null; }
+    return null;
+  }, NO_ADS);
+  const overload = await run({ calls: 3, failedAttempts: 4, transientFailures: 4, serverFailures: 4, lastFailureCode: 'server' });
+  assert.ok(overload.overloadDeferred > 0);
+  assert.ok(!overload.errors.some((e) => e.includes('판정 보류')), overload.errors.join(' | '));
+  assert.ok(overload.judgingBacklog > 0, '계속되면 따로 경고되도록 센다');
+  for (const bad of [
+    { calls: 0, failedAttempts: 4, transientFailures: 4, serverFailures: 4, lastFailureCode: 'server' },
+    { calls: 3, failedAttempts: 5, transientFailures: 4, persistentFailures: 1, serverFailures: 4, lastFailureCode: 'auth' },
+    { calls: 3, failedAttempts: 5, transientFailures: 5, serverFailures: 4, lastFailureCode: 'network' },
+    { calls: 3 },
+  ]) {
+    const s = await run(bad);
+    assert.ok(s.errors.some((e) => e.includes('판정 보류')), JSON.stringify(bad));
+  }
+});
+
+test('12-22: 승격할 댓글이 있는데 하나도 못 보면 판정 밀림으로 센다(조용한 0건 방지)', () => {
+  assert.equal(judgingBacklog({}, { ownedEscalationSkipped: 1575 }), 1575);
+  assert.equal(judgingBacklog({}, { ownedEscalationSkipped: 500, ownedEscalationChecked: 900 }), 0);
+  assert.equal(judgingBacklog({ budgetDeferred: 7 }, { ownedEscalationChecked: 900 }), 7);
+  assert.equal(judgingBacklog({}, {}), 0);
 });

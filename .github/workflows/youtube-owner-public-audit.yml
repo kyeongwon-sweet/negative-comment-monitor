@@ -101,14 +101,14 @@ jobs:
           AUXILIARY_COMPONENT: YouTube 소유채널 공개 댓글 매일 재감사
           AUXILIARY_REASON: audit=${{ steps.audit.outcome }}
           FAILURE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      - name: Record judging backlog (budget deferrals)
-        # 예산 보류는 정상 동작이지만, 연속 4회(약 하루+) 계속되면 의심 댓글 판정이 밀리고 있다는 뜻 → 한 번 알린다.
-        if: ${{ always() && steps.audit.outputs.budget_deferred != '' }}
+      - name: Record judging backlog
+        # 예산·서버 과부하 보류는 다음 회차가 다시 보지만, 그런 보류나 정밀 판정 0건이 연속 4회(약 이틀) 계속되면 의심 댓글 판정이 밀리고 있다는 뜻 → 한 번 알린다.
+        if: ${{ always() && steps.audit.outputs.judging_backlog != '' }}
         continue-on-error: true
         run: node src/record-auxiliary-outcome.js
         env:
           AUXILIARY_HEALTH_KEY: youtube_owner_public_audit_backlog
-          AUXILIARY_OUTCOME: ${{ steps.audit.outputs.budget_deferred == '0' && 'success' || 'failure' }}
+          AUXILIARY_OUTCOME: ${{ steps.audit.outputs.judging_backlog == '0' && 'success' || 'failure' }}
           AUXILIARY_FAILURE_THRESHOLD: '4'
           AUXILIARY_ALERT_COOLDOWN_HOURS: '24'
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -117,7 +117,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_ASSIGNEE_OTHER: ${{ vars.SLACK_ASSIGNEE_OTHER }}
           AUXILIARY_COMPONENT: YouTube 소유채널 재감사 판정 대기 밀림
-          AUXILIARY_REASON: AI 판정 예산 부족으로 의심 댓글 ${{ steps.audit.outputs.budget_deferred }}건 판정 대기 — 예산 배분 조정 필요
+          AUXILIARY_REASON: AI 판정량 부족 또는 AI 서버 과부하로 댓글 ${{ steps.audit.outputs.judging_backlog }}건 판정 대기 — 실행 로그의 llm 항목 확인 필요
           FAILURE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: Fail the job when the audit step failed
         if: ${{ steps.audit.outcome == 'failure' }}

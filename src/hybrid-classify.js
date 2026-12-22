@@ -240,9 +240,13 @@ export async function classifyTargetsBatched(entries, config, llmClassifier = cl
   // 두고 지금까지 결과를 돌려준다(재감사가 30분 제한에 취소돼 결과를 하나도 못 남기던 문제).
   const deadlineAt = Number(config.classifyDeadlineAt || 0);
   const pastDeadline = () => deadlineAt > 0 && Date.now() >= deadlineAt;
+  // 12-22: 1차에 따로 마감을 주면(classifyFirstPassDeadlineAt) 남은 시간은 승격 몫으로 남긴다. 구글 503 재시도로
+  // 1차가 마감까지 다 써서 승격이 0건이 되는 회차(1,575건 미검토)를 막는다.
+  const firstPassDeadlineAt = Number(config.classifyFirstPassDeadlineAt || 0);
+  const pastFirstPassDeadline = () => pastDeadline() || (firstPassDeadlineAt > 0 && Date.now() >= firstPassDeadlineAt);
   for (let start = 0; start < flat.length; start += LLM_BATCH) {
     const slice = flat.slice(start, start + LLM_BATCH);
-    if (pastDeadline()) {
+    if (pastFirstPassDeadline()) {
       if (stats) {
         stats.deadlineSkippedComments = (stats.deadlineSkippedComments || 0) + slice.length;
         stats.deadlineDeferredComments = (stats.deadlineDeferredComments || 0)

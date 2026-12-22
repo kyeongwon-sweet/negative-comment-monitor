@@ -29,7 +29,7 @@ import { ensureDailyThread } from './threads.js';
 import { kstDateKey } from './schedule.js';
 import { sendAlert } from './slack.js';
 import { assertQuotaHeadroom } from './youtube-quota-meter.js';
-import { recordDeferredClassification } from './llm-health.js';
+import { isPartialServerOverload, recordDeferredClassification } from './llm-health.js';
 
 export const PUBLIC_AUDIT_ACTOR = 'owner-public-audit';
 const NO_PRODUCT = '__no_product__';
@@ -49,6 +49,8 @@ export function loadPublicAuditConfig(env = process.env, now = Date.now()) {
     publicAuditMaxJudgePerRun: Math.max(1, Number(env.PUBLIC_AUDIT_MAX_JUDGE_PER_RUN || 1200)),
     // 워크플로 제한 30분 중 판정에 쓸 시간(시작부터). 남은 시간에 카드·저장을 마친다.
     publicAuditJudgeDeadlineMinutes: Math.max(1, Number(env.PUBLIC_AUDIT_JUDGE_DEADLINE_MINUTES || 20)),
+    // 판정 시간 중 1차가 쓸 수 있는 비율. 나머지는 승격(정밀 판정) 몫.
+    publicAuditFirstPassPercent: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_FIRST_PASS_PERCENT || 50))),
     publicAuditMaxCards: Math.max(1, Math.min(200, Number(env.PUBLIC_AUDIT_MAX_CARDS || 30))),
     publicAuditMaxPages: Math.max(1, Math.min(100, Number(env.PUBLIC_AUDIT_MAX_PAGES || 30))),
     publicAuditMaxReplyPages: Math.max(1, Math.min(20, Number(env.PUBLIC_AUDIT_MAX_REPLY_PAGES || 5))),
@@ -379,6 +381,14 @@ export function publicAuditClassifyConfig(config) {
   return { ...config, classificationCacheReadOnly: true, geminiEscalationRollingRequestBudget: Math.max(1, Math.floor(shared * percent / 100)) };
 }
 
+// 이번 회차에 '진전이 막힌' 판정 수. 예산·서버 과부하 보류, 또는 승격할 댓글이 있는데 하나도 못 본 경우를 센다.
+// 회차 상한·마감으로 나눠 보는 것은 승격이 조금이라도 진행됐으면 정상이라 세지 않는다.
+export function judgingBacklog(summary = {}, stats = {}) {
+  const skipped = Number(stats.ownedEscalationSkipped || 0);
+  const starved = skipped > 0 && !Number(stats.ownedEscalationChecked || 0) ? skipped : 0;
+  return Math.max(Number(summary.budgetDeferred || 0), Number(summary.overloadDeferred || 0), starved);
+}
+
 export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now(), classifier = undefined, options = {}) {
   const startedAt = Date.now();
   const summary = {
@@ -569,7 +579,16 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
 
   const llmStats = {};
   const deadlineMinutes = Number(config.publicAuditJudgeDeadlineMinutes || 0);
-  const classifyConfig = { ...publicAuditClassifyConfig(config), ...(deadlineMinutes > 0 ? { classifyDeadlineAt: startedAt + deadlineMinutes * 60_000 } : {}) };
+  const judgeStartedAt = Date.now();
+  const classifyDeadlineAt = startedAt + deadlineMinutes * 60_000;
+  const firstPassShare = Math.max(1, Math.min(100, Number(config.publicAuditFirstPassPercent || 50))) / 100;
+  const classifyConfig = {
+    ...publicAuditClassifyConfig(config),
+    ...(deadlineMinutes > 0 ? {
+      classifyDeadlineAt,
+      classifyFirstPassDeadlineAt: judgeStartedAt + Math.max(0, classifyDeadlineAt - judgeStartedAt) * firstPassShare,
+    } : {}),
+  };
   console.error(`[owner-public-audit:stage] judge start comments=${summary.reviewed} cached=${summary.auditCached} preset=${summary.auditPresetReused} deferred_by_cap=${summary.auditJudgeDeferred} elapsed_s=${Math.round((Date.now() - startedAt) / 1000)}`);
   const risksPerEntry = await classifyTargetsBatched(toJudge, classifyConfig, classifier, llmStats, fetchImpl);
   console.error(`[owner-public-audit:stage] judge done elapsed_s=${Math.round((Date.now() - startedAt) / 1000)} deadline_skipped=${(llmStats.deadlineSkippedComments || 0) + (llmStats.deadlineSkippedEscalations || 0)}`);
@@ -615,7 +634,14 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   // 마감으로 미룬 건(다음 회차 재판정)은 장애가 아니라 예정된 보류다. 그만큼 빼고 나머지만 장애 판정에 넘긴다.
   const deadlineDeferred = Math.min(summary.deferred, Number(llmStats.deadlineDeferredComments || 0));
   summary.deadlineDeferred = deadlineDeferred;
-  if (deadlineDeferred) {
+  const unplanned = summary.deferred - deadlineDeferred;
+  if (unplanned > 0 && isPartialServerOverload(llmStats)) {
+    // 12-22: 구글 503으로 일부 묶음만 밀리고 나머지는 판정·저장된 회차. 다음 회차가 다시 보므로 실패로 세지 않고,
+    // 계속 밀리는지는 judging_backlog가 센다.
+    summary.overloadDeferred = unplanned;
+    summary.deferredReason = 'server_overload';
+    summary.retryDeferred = summary.deferred;
+  } else if (deadlineDeferred) {
     const check = { ...summary, deferred: summary.deferred - deadlineDeferred, errors: summary.errors };
     recordDeferredClassification(check, { ...llmStats, llmDeferredComments: Number(llmStats.llmDeferredComments || 0) - deadlineDeferred });
     if (check.budgetDeferred) { summary.budgetDeferred = check.budgetDeferred; summary.deferredReason = check.deferredReason; }
@@ -623,6 +649,7 @@ export async function runPublicAudit(config, fetchImpl = fetch, now = Date.now()
   } else {
     recordDeferredClassification(summary, llmStats);
   }
+  summary.judgingBacklog = judgingBacklog(summary, llmStats);
   // 보류 원인(1차 LLM 실패 vs 강한 모델 승격 실패 vs 예산)을 로그에서 구분할 수 있게 숫자·사유 코드만 남긴다(공개 레포: 본문 없음).
   summary.llm = Object.fromEntries(Object.entries(llmStats).filter(([, v]) => typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 60)));
 
@@ -683,7 +710,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       console.log(JSON.stringify(summary, null, 2));
       // 12-17: 예산 보류는 이제 '예상된 보류'라 degraded로 안 센다. 대신 보류가 여러 회차 계속되면(판정 대기 밀림)
       // 워크플로 다음 단계가 따로 센다 — 의심 댓글이 조용히 계속 공개로 남지 않게.(공개 레포: 숫자만)
-      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `budget_deferred=${Number(summary.budgetDeferred || 0)}\n`);
+      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `judging_backlog=${Number(summary.judgingBacklog || 0)}\n`);
       if (summary.errors.length) process.exitCode = 2;
     })
     .catch((error) => {
