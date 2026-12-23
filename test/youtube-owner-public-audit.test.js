@@ -519,10 +519,14 @@ test('12-22: 서버 과부하로 일부만 밀린 회차는 실패가 아니라 
   assert.ok(overload.overloadDeferred > 0);
   assert.ok(!overload.errors.some((e) => e.includes('판정 보류')), overload.errors.join(' | '));
   assert.ok(overload.judgingBacklog > 0, '계속되면 따로 경고되도록 센다');
+  // 12-23 실제 회차: 5xx 55 + 예산 거절 1 + 기타 일시 오류 2. 마지막 실패가 예산이어도 같은 과부하다.
+  const mixed = await run({ calls: 29, failedAttempts: 58, transientFailures: 58, serverFailures: 55, budgetFailures: 1, lastFailureCode: 'daily_budget' });
+  assert.ok(mixed.overloadDeferred > 0 && mixed.judgingBacklog > 0);
+  assert.ok(!mixed.errors.some((e) => e.includes('판정 보류')), mixed.errors.join(' | '));
   for (const bad of [
     { calls: 0, failedAttempts: 4, transientFailures: 4, serverFailures: 4, lastFailureCode: 'server' },
     { calls: 3, failedAttempts: 5, transientFailures: 4, persistentFailures: 1, serverFailures: 4, lastFailureCode: 'auth' },
-    { calls: 3, failedAttempts: 5, transientFailures: 5, serverFailures: 4, lastFailureCode: 'network' },
+    { calls: 3, failedAttempts: 5, transientFailures: 5, serverFailures: 1, lastFailureCode: 'network' },
     { calls: 3 },
   ]) {
     const s = await run(bad);

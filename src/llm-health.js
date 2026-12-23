@@ -22,12 +22,14 @@ export function isExpectedBudgetDeferral(stats = {}, deferredComments = 0) {
 }
 
 // 공급자 서버 과부하(5xx)로 일부 묶음만 밀리고 나머지는 판정된 회차인가. 성공 호출이 하나도 없거나
-// 인증·잘못된 요청·네트워크 오류가 섞이면 실제 장애로 본다. 호출부는 이 보류가 계속되는지 따로 세야 한다.
+// 인증·잘못된 요청(영구 실패)이 섞이면 실제 장애로 본다. 과부하 때는 타임아웃·끊김도 몇 건 같이 나므로(12-23: 58회 중
+// 5xx 55·예산 1·기타 일시 오류 2 → 실패 오판) 5xx보다 적으면 같은 과부하로 본다. 호출부는 이 보류가 계속되는지 따로 세야 한다.
 export function isPartialServerOverload(stats = {}) {
   const failed = Number(stats.failedAttempts || 0);
   const server = Number(stats.serverFailures || 0);
+  const otherTransient = Math.max(0, failed - server - Number(stats.budgetFailures || 0));
   return Number(stats.calls || 0) > 0 && server > 0 && Number(stats.persistentFailures || 0) === 0
-    && server + Number(stats.budgetFailures || 0) === failed;
+    && otherTransient < server;
 }
 
 export function recordDeferredClassification(summary, stats = {}) {
